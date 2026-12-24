@@ -112,5 +112,6 @@ final class SessionStore {
             throw new IllegalArgumentException("Session belongs to provider " + saved.provider()
                     + ". Restart with the matching --provider.");
         context.engine().resume(saved.id(),saved.conversation());
+        context.history().clear();
     }
 }

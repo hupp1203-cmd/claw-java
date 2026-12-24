@@ -15,7 +15,12 @@ import java.util.Map;
  */
 public class EditTool extends WorkspaceTool {
     public EditTool() { this(null); }
-    public EditTool(Path directory) { super(directory); }
+    private final ChangeHistory history;
+    public EditTool(Path directory) { this(directory,null); }
+    public EditTool(Path directory, ChangeHistory history) {
+        super(directory);
+        this.history = history;
+    }
 
     @Override
     public String name() {
@@ -94,7 +99,11 @@ public class EditTool extends WorkspaceTool {
         }
 
         String replaced = content.substring(0, index) + newText + content.substring(index + oldText.length());
+        if (replaced.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_FILE_BYTES)
+            return "Error: Result exceeds 8 MiB";
+        if (!Files.readString(path).equals(content)) return "Error: File changed during edit";
         write(path, replaced);
+        if (history != null) history.record(path,content,replaced);
 
         return "File edited: " + path.toAbsolutePath();
     }

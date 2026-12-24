@@ -27,6 +27,8 @@ public class ClawContext {
     private final PermissionManager permissions;
     private final Consumer<RunTrace.Event> sink;
     private AgentConfig config;
+    private final ChangeHistory history;
+    public ChangeHistory history() { return history; }
 
     public ClawContext(Provider provider, ToolRegistry registry, AgentConfig config, String model) {
         this(provider, registry, new AgentConfig(model, config.provider(), config.maxTokens(),
@@ -36,6 +38,7 @@ public class ClawContext {
 
     ClawContext(Provider provider, ToolRegistry registry, AgentConfig config, PermissionManager permissions,
                 Consumer<RunTrace.Event> sink) {
+        this.history = new ChangeHistory(config.workingDirectory());
         this.provider = provider;
         this.registry = registry;
         this.config = config;
@@ -59,7 +62,7 @@ public class ClawContext {
         engine.reconfigure(config, createProviderCallback(config));
     }
 
-    public void clearConversation() { engine.clear(); }
+    public void clearConversation() { history.clear(); engine.clear(); }
     public void restoreConversation(Conversation conv) { engine.resume(UUID.randomUUID().toString(), conv); }
 
     AgentLoop.ProviderCallback createProviderCallback(AgentConfig cfg) {
@@ -161,12 +164,12 @@ public class ClawContext {
         var registry = new ToolRegistry();
         registry.register(new BashTool(directory));
         registry.register(new ReadFileTool(directory));
-        registry.register(new WriteFileTool(directory));
         registry.register(new GrepTool(directory));
-        registry.register(new EditTool(directory));
         registry.register(new WebFetchTool());
         registry.register(new FindTool(directory));
         var context = new ClawContext(provider,registry,cfg,new PermissionManager(level),sink);
+        registry.register(new WriteFileTool(directory,context.history));
+        registry.register(new EditTool(directory,context.history));
         registry.register(new DispatchTool(cfg,context.callback(cfg,true),context.createToolExecutor()));
         return context;
     }

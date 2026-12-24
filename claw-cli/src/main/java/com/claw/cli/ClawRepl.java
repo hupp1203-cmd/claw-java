@@ -18,6 +18,9 @@ public class ClawRepl {
             /tools               Show installed tools
             /pin [text]          Pin a fact, or list pins
             /unpin <number>      Remove a pin
+            /changes             List recent file tool changes, newest first
+            /diff [number]       Preview a recorded change
+            /undo                Undo the last file tool change if still safe
             /compact             Summarize older turns, keeping first request and latest turn
             /resume [id|last]    List or restore sessions
             /debug [id|last]     Inspect a run without executing anything
@@ -44,7 +47,7 @@ public class ClawRepl {
                     .option(LineReader.Option.HISTORY_IGNORE_DUPS,true)
                     .option(LineReader.Option.HISTORY_IGNORE_SPACE,true)
                     .completer(new StringsCompleter("/help","/tools","/exit","/model","/clear","/compact",
-                            "/context","/permissions","/pin","/unpin","/resume","/debug")).build();
+                            "/changes","/diff","/undo","/context","/permissions","/pin","/unpin","/resume","/debug")).build();
             context.permissions().setPrompt(this::approve);
             context.engine().setOnToken(token -> {
                 term.writer().print(safe(token));
@@ -75,7 +78,7 @@ public class ClawRepl {
         }
     }
 
-    private void command(String line) throws IOException {
+    private void command(String line) throws IOException, InterruptedException {
         var engine = context.engine();
         var conv = engine.getConversation();
         var parts = line.split("\\s+",2);
@@ -120,6 +123,20 @@ public class ClawRepl {
                 conv.unpin(Integer.parseInt(arg)-1);
                 persist();
                 print("Pin removed.");
+            }
+            case "/changes" -> {
+                var changes = context.history().list();
+                if (changes.isEmpty()) print("No recorded file changes.");
+                for (int i = 0; i < changes.size(); i++) print((i+1) + ". " + changes.get(i));
+            }
+            case "/diff" -> print(context.history().diff(arg.isBlank() ? 1 : Integer.parseInt(arg)));
+            case "/undo" -> {
+                String result = context.history().undo();
+                print(result);
+                if (result.startsWith("Undone:")) {
+                    conv.addMessage(com.claw.core.model.Message.user("Local workspace update: " + result));
+                    persist();
+                }
             }
             case "/compact" -> run(null);
             case "/resume" -> {
