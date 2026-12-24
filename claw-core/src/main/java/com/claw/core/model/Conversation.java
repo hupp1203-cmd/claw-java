@@ -36,6 +36,24 @@ public class Conversation {
 
     private final List<Message> messages;
     private String systemPrompt;
+    private final List<String> pins = new ArrayList<>();
+    private int counted;
+    private int cachedMessageTokens;
+
+    public List<String> pins() { return List.copyOf(pins); }
+
+    public void pin(String fact) {
+        if (fact == null || fact.isBlank() || fact.length() > 2000 || pins.size() >= 20)
+            throw new IllegalArgumentException("Use up to 20 nonempty facts of at most 2000 characters each");
+        if (!pins.contains(fact)) pins.add(fact);
+    }
+
+    public void unpin(int index) { pins.remove(index); }
+
+    private String effectivePrompt() {
+        if (pins.isEmpty()) return systemPrompt;
+        return Objects.requireNonNullElse(systemPrompt, "") + "\nPinned user facts:\n- " + String.join("\n- ", pins);
+    }
     private long cachedTotalChars;
     private boolean totalCharsDirty = true;
 
@@ -84,6 +102,8 @@ public class Conversation {
     /** Removes all messages from the conversation. */
     public void clear() {
         messages.clear();
+        pins.clear();
+        counted = cachedMessageTokens = 0;
         totalCharsDirty = true;
     }
 
@@ -105,11 +125,12 @@ public class Conversation {
      * prepended as a {@link Message.Role#SYSTEM} message if one is configured.
      */
     public List<Message> buildModelMessages() {
-        if (systemPrompt == null || systemPrompt.isBlank()) {
+        String prompt = effectivePrompt();
+        if (prompt == null || prompt.isBlank()) {
             return List.copyOf(messages);
         }
         var full = new ArrayList<Message>(messages.size() + 1);
-        full.add(Message.system(systemPrompt));
+        full.add(Message.system(prompt));
         full.addAll(messages);
         return Collections.unmodifiableList(full);
     }
@@ -125,11 +146,9 @@ public class Conversation {
      * names/arguments. The system prompt is counted separately.</p>
      */
     public int estimateTokens() {
-        int tokens = TokenCounter.countMessages(messages);
-        if (systemPrompt != null) {
-            tokens += TokenCounter.count(systemPrompt);
-        }
-        return tokens;
+        while (counted < messages.size()) cachedMessageTokens += TokenCounter.countMessage(messages.get(counted++));
+        String prompt = effectivePrompt();
+        return cachedMessageTokens + (prompt == null || prompt.isBlank() ? 0 : TokenCounter.count(prompt) + 4);
     }
 
     /** Total character count across all messages (for threshold checks). */
@@ -176,49 +195,40 @@ public class Conversation {
         return shouldCompact(DEFAULT_COMPACTION_THRESHOLD_CHARS);
     }
 
-    /**
-     * Compacts the conversation to reduce token usage.
-     *
-     * <p>The current strategy keeps the first message (often a system/user
-     * exchange that sets context) and the most recent {@code keepRecent}
-     * messages, replacing the middle portion with a single summary message.</p>
-     *
-     * @param keepRecent number of recent messages to preserve (default: 6)
-     */
-    public void compact(int keepRecent) {
-        if (messages.size() <= keepRecent + 2) {
-            return; // nothing to compact
-        }
+    /** Start at a user boundary, retaining at least keepRecent messages and their complete tool chains. */
+    public int summaryEnd(int keepRecent) {
+        if (messages.isEmpty() || messages.getFirst().role() != Message.Role.USER) return 0;
+        int end = messages.size() - Math.max(1, keepRecent);
+        while (end > 2 && messages.get(end).role() != Message.Role.USER) end--;
+        return end > 2 ? end : 0;
+    }
 
-        // Find a safe cut point — must land on a USER message so we
-        // don't orphan TOOL results that reference removed tool calls.
-        int cutPoint = messages.size() - keepRecent;
-        while (cutPoint < messages.size() && messages.get(cutPoint).role() != Message.Role.USER) {
-            cutPoint++;
-        }
-        // Skip any orphan TOOL messages right after the user boundary
-        while (cutPoint < messages.size() && messages.get(cutPoint).role() == Message.Role.TOOL) {
-            cutPoint++;
-        }
-
-        if (cutPoint >= messages.size() - 1) return; // can't compact safely
-
-        int removeStart = 1; // keep the first message
-        int removeEnd = cutPoint;
-
-        if (removeEnd <= removeStart) return;
-
-        var removed = new ArrayList<>(messages.subList(removeStart, removeEnd));
-        messages.subList(removeStart, removeEnd).clear();
-
-        // Insert a summary placeholder
-        String summary = "[Conversation compacted: " + removed.size()
-                + " messages summarized. Continuing with most recent context.]";
-        messages.add(removeStart, Message.system(summary));
-
+    public void replaceMiddle(int end, String summary) {
+        if (end <= 2 || end >= messages.size() || messages.get(end).role() != Message.Role.USER
+                || summary == null || summary.isBlank()) throw new IllegalArgumentException("Invalid compaction");
+        messages.subList(1, end).clear();
+        messages.add(1, Message.assistant("[History summary]\n" + summary));
         totalCharsDirty = true;
-        log.info("Compacted conversation: removed {} messages, kept {} recent, total now {}",
-                removed.size(), messages.size() - removeStart, messages.size());
+        counted = cachedMessageTokens = 0;
+    }
+
+    /** Bounded local digest, without sending an extra model request. */
+    public void compact(int keepRecent) {
+        int end = summaryEnd(keepRecent);
+        if (end == 0) return;
+        var notes = new java.util.ArrayDeque<String>();
+        int length = 0;
+        for (int i = end - 1; i >= 1 && length < 4000; i--) {
+            Message message = messages.get(i);
+            String text = Objects.requireNonNullElse(message.textContent(), "");
+            if (message.role() == Message.Role.TOOL && !text.startsWith("[ERROR]")) continue;
+            if (message.hasToolCalls()) text += " Tools: " + message.toolCalls().stream().map(ToolCall::name).toList();
+            if (text.isBlank()) continue;
+            String note = message.role() + ": " + text.substring(0, Math.min(400, text.length()));
+            notes.addFirst(note);
+            length += note.length();
+        }
+        replaceMiddle(end, notes.isEmpty() ? "Older tool results omitted." : String.join("\n", notes));
     }
 
     /** Convenience overload keeping 6 recent messages. */

@@ -27,9 +27,9 @@ public final class TokenCounter {
 
         private static Encoding loadEncoding() {
             try {
-                EncodingRegistry registry = Encodings.newDefaultEncodingRegistry();
+                EncodingRegistry registry = Encodings.newLazyEncodingRegistry();
                 Encoding enc = registry.getEncoding(EncodingType.CL100K_BASE);
-                log.info("TokenCounter initialized with jtokkit encoding: {}", enc.getName());
+                log.debug("TokenCounter initialized with jtokkit encoding: {}", enc.getName());
                 return enc;
             } catch (Exception | NoClassDefFoundError e) {
                 log.warn("jtokkit unavailable, falling back to char/4 heuristic: {}", e.toString());
@@ -60,7 +60,7 @@ public final class TokenCounter {
             return enc.countTokensOrdinary(text);
         }
         // fallback heuristic
-        return text.length() / 4;
+        return (text.length() + 3) / 4;
     }
 
     /**
@@ -91,6 +91,7 @@ public final class TokenCounter {
         }
         int total = 0;
 
+        total += 4 + count(message.toolCallId()); // approximate role and framing overhead
         // Plain text content
         if (message.textContent() != null) {
             total += count(message.textContent());

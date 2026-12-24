@@ -67,7 +67,8 @@ public final class SubAgentDispatcher {
 
         List<SubAgent.SubAgentResult> results = new ArrayList<>(agents.size());
 
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
             List<Future<SubAgent.SubAgentResult>> futures = agents.stream()
                     .map(agent -> executor.submit(agent::run))
                     .toList();
@@ -78,7 +79,7 @@ public final class SubAgentDispatcher {
                 Future<SubAgent.SubAgentResult> future = futures.get(i);
                 SubAgent agent = agents.get(i);
                 long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
+                if (remaining <= 0 && !future.isDone()) {
                     future.cancel(true);
                     log.warn("[{}] deadline exceeded before collection", agent.name());
                     results.add(SubAgent.SubAgentResult.failure(
@@ -95,12 +96,18 @@ public final class SubAgentDispatcher {
                     results.add(SubAgent.SubAgentResult.failure(
                             agent.name(), agent.task(),
                             "Timed out after " + timeout.toSeconds() + "s"));
+                } catch (InterruptedException e) {
+                    futures.forEach(task -> task.cancel(true));
+                    Thread.currentThread().interrupt();
+                    throw new java.util.concurrent.CancellationException("Sub-agents cancelled");
                 } catch (Exception e) {
                     log.warn("[{}] dispatch error: {}", agent.name(), e.getMessage());
                     results.add(SubAgent.SubAgentResult.failure(
                             agent.name(), agent.task(), e.getMessage()));
                 }
             }
+        } finally {
+            executor.shutdownNow();
         }
 
         long elapsed = System.currentTimeMillis() - startMs;

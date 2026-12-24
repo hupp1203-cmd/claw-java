@@ -1,291 +1,258 @@
 package com.claw.core;
 
-import com.claw.core.model.Conversation;
-import com.claw.core.model.Message;
-import com.claw.core.model.ToolCall;
-import com.claw.core.model.ToolResult;
+import com.claw.core.model.*;
 import com.claw.core.permission.PermissionLevel;
 import com.claw.core.permission.PermissionManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.claw.core.trace.RunTrace;
 
-import java.util.List;
-import java.util.Objects;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Consumer;
 
-/**
- * The core agent turn loop — the heart of the Claw engine.
- *
- * <p>This is the Java port of Claude Code's internal {@code query.ts}.
- * It implements the fundamental agent pattern:
- *
- * <ol>
- *   <li>Send the conversation (with system prompt) to the model provider.</li>
- *   <li>Parse the typed response: if it contains text, stream it and accumulate;
- *       if it contains tool calls, execute them.</li>
- *   <li>Append results to the conversation and loop back to step 1.</li>
- *   <li>Stop when the model produces a text-only response (no tool calls)
- *       or the maximum tool round limit is reached.</li>
- * </ol>
- *
- * <h3>Streaming</h3>
- * The {@link ProviderCallback} receives a {@link Consumer}{@code <String>} token
- * callback. Providers that support streaming deliver tokens in real-time; the
- * REPL can render them as they arrive for a responsive user experience.
- *
- * <h3>Usage</h3>
- * <pre>{@code
- * var loop = new AgentLoop(config);
- * String finalAnswer = loop.run(
- *     conversation,
- *     (messages, onToken) -> provider.completeStreaming(...),
- *     toolCall -> toolRegistry.execute(toolCall),
- *     token -> terminal.print(token)   // optional streaming callback
- * );
- * }</pre>
- *
- * @see QueryEngine
- * @see AgentConfig
- */
+/** One run owns one thread. Interrupting that thread cancels provider, retry and tool waits. */
 public class AgentLoop {
-
-    private static final Logger log = LoggerFactory.getLogger(AgentLoop.class);
-
+    private static final int MAX_ATTEMPTS = 3;
+    private static final int MAX_PARALLEL = 4;
     private final AgentConfig config;
     private final PermissionManager permissions;
+    private final Consumer<RunTrace.Event> sink;
+    private final String parentId;
+    private volatile String lastRunId;
+    private int inputBudget = ContextBuilder.DEFAULT_INPUT_BUDGET;
 
-    /** Creates a new agent loop with the given configuration. */
-    public AgentLoop(AgentConfig config) {
-        this.config = Objects.requireNonNull(config, "config must not be null");
-        this.permissions = new PermissionManager(PermissionLevel.ALLOW_ALL);
+    public AgentLoop(AgentConfig config) { this(config, PermissionLevel.ALLOW_ALL); }
+
+    public AgentLoop(AgentConfig config, PermissionLevel level) {
+        this(config, new PermissionManager(level), event -> {}, null);
     }
 
-    /** Creates a new agent loop with custom permission level. */
-    public AgentLoop(AgentConfig config, PermissionLevel permissionLevel) {
-        this.config = Objects.requireNonNull(config, "config must not be null");
-        this.permissions = new PermissionManager(permissionLevel);
+    public AgentLoop(AgentConfig config, PermissionManager permissions,
+                     Consumer<RunTrace.Event> sink, String parentId) {
+        this.config = Objects.requireNonNull(config);
+        this.permissions = Objects.requireNonNull(permissions);
+        this.sink = Objects.requireNonNull(sink);
+        this.parentId = parentId;
     }
 
-    // --- Public API ---
+    public String lastRunId() { return lastRunId; }
+    public void setInputBudget(int budget) {
+        if (budget < 1) throw new IllegalArgumentException("Input budget must be positive");
+        inputBudget = budget;
+    }
+    public int inputBudget() { return inputBudget; }
 
-    /**
-     * Runs the agent loop to completion.
-     *
-     * @param conversation the conversation state (mutated in place)
-     * @param provider     callback that sends messages to the model and returns a typed response;
-     *                     receives an {@code onToken} consumer for streaming text delivery
-     * @param toolExecutor callback that executes a {@link ToolCall} and returns the result
-     * @param onToken      consumer for streaming text tokens (may be {@code null} for non-streaming)
-     * @return the final text response from the model (accumulated across rounds)
-     * @throws AgentLoopException if the loop exceeds max rounds or encounters an unrecoverable error
-     */
+    public String run(Conversation conversation, ProviderCallback provider, ToolExecutor tools) {
+        return run(conversation, provider, tools, null);
+    }
+
     public String run(Conversation conversation, ProviderCallback provider,
-                       ToolExecutor toolExecutor, Consumer<String> onToken)
-            throws AgentLoopException {
-
-        Objects.requireNonNull(conversation, "conversation must not be null");
-        Objects.requireNonNull(provider, "provider must not be null");
-        Objects.requireNonNull(toolExecutor, "toolExecutor must not be null");
-
-        var responseBuilder = new StringBuilder();
-
-        for (int round = 0; round < config.maxToolRounds(); round++) {
-            log.debug("Agent loop round {}/{}", round + 1, config.maxToolRounds());
-
-            // 1. Build messages and call provider
-            List<Message> messages = conversation.buildModelMessages();
-            LoopResponse response;
-            try {
-                response = provider.complete(messages, onToken);
-            } catch (Exception e) {
-                throw new AgentLoopException("Provider call failed in round " + (round + 1), e);
-            }
-
-            // 2. Handle based on response type
-            switch (response) {
-                case LoopResponse.Text(var text) -> {
-                    // No tool calls — we're done
-                    responseBuilder.append(text);
-                    conversation.addMessage(Message.assistant(text));
-                    log.debug("Loop complete: text response in round {}", round + 1);
-                    return responseBuilder.toString();
+                      ToolExecutor tools, Consumer<String> onToken) {
+        return traced(trace -> {
+            StringBuilder answer = new StringBuilder();
+            for (int round = 1; round <= config.maxToolRounds() + 1; round++) {
+                checkCancelled();
+                if (conversation.shouldCompact() || conversation.estimateTokens() > inputBudget) {
+                    int before = conversation.messageCount();
+                    trace.emit("CompactionStarted", round, "messages=" + before);
+                    conversation.compact();
+                    trace.emit("CompactionFinished", round, "messages=" + conversation.messageCount());
                 }
-                case LoopResponse.ToolUse(var text, var toolCalls) -> {
-                    // Accumulate any text accompanying the tool calls
-                    if (text != null && !text.isBlank()) {
-                        responseBuilder.append(text);
+                var view = ContextBuilder.build(conversation, inputBudget);
+                trace.emit("ContextBuilt", round, "tokens=" + view.tokens() + " trimmed=" + view.trimmed());
+                boolean finalRound = round > config.maxToolRounds();
+                List<Message> messages = view.messages();
+                if (finalRound) {
+                    var copy = new ArrayList<>(messages);
+                    copy.add(Message.user("Tool round limit reached. Answer now using only existing results."));
+                    messages = List.copyOf(copy);
+                }
+                var response = request(provider, messages, onToken,
+                        !finalRound && permissions.getLevel() != PermissionLevel.NONE, trace, round);
+                checkCancelled();
+                if (response instanceof LoopResponse.Text(var text)) {
+                    conversation.addMessage(Message.assistant(text));
+                    return answer.append(text).toString();
+                }
+                var use = (LoopResponse.ToolUse) response;
+                if (finalRound) throw new AgentLoopException("Tool round limit reached. No further tools executed.");
+                String text = Objects.requireNonNullElse(use.text(), "");
+                answer.append(text);
+                if (use.toolCalls().isEmpty()) {
+                    conversation.addMessage(Message.assistant(text));
+                    return answer.toString();
+                }
+                runTools(conversation, text, use.toolCalls(), tools, trace, round);
+            }
+            throw new AgentLoopException("Invalid tool round limit");
+        });
+    }
+
+    String summarize(ProviderCallback provider, List<Message> messages) {
+        return traced(trace -> {
+            trace.emit("CompactionStarted", 0, "summary");
+            var response = request(provider, messages, null, false, trace, 0);
+            if (!(response instanceof LoopResponse.Text(var text)) || text.isBlank())
+                throw new AgentLoopException("Expected a text summary");
+            trace.emit("CompactionFinished", 0, "chars=" + text.length());
+            return text;
+        });
+    }
+
+    private interface Run { String execute(RunTrace trace) throws Exception; }
+
+    private String traced(Run run) {
+        var trace = new RunTrace(sink, parentId);
+        lastRunId = trace.id();
+        trace.emit("RunStarted", 0, "maxRounds=" + config.maxToolRounds());
+        try {
+            String answer = run.execute(trace);
+            trace.emit("RunFinished", 0, "chars=" + answer.length());
+            return answer;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException || e instanceof CancellationException
+                    || Thread.currentThread().isInterrupted()) {
+                // NIO writes fail on interrupted threads. Restore the flag after journalling.
+                Thread.interrupted();
+                trace.emit("RunCancelled", 0, "cancelled");
+                Thread.currentThread().interrupt();
+                throw new CancellationException("Run cancelled");
+            }
+            trace.emit("RunFailed", 0, e instanceof ProviderFailure p ? p.kind().name() : e.getClass().getSimpleName());
+            if (e instanceof AgentLoopException failure) throw failure;
+            throw new AgentLoopException("Run failed: " + e.getMessage(), e);
+        }
+    }
+
+    private LoopResponse request(ProviderCallback provider, List<Message> messages, Consumer<String> onToken,
+                                 boolean enableTools, RunTrace trace, int round) throws Exception {
+        var emitted = new java.util.concurrent.atomic.AtomicBoolean();
+        Consumer<String> stream = onToken == null ? null : token -> {
+            if (!token.isEmpty()) emitted.set(true);
+            onToken.accept(token);
+        };
+        for (int attempt = 1; ; attempt++) {
+            checkCancelled();
+            trace.emit("ProviderRequestStarted", round, "attempt=" + attempt + " tools=" + enableTools);
+            try {
+                var response = Objects.requireNonNull(provider.complete(messages, stream, enableTools));
+                trace.emit("ProviderRequestFinished", round, response instanceof LoopResponse.Text ? "text" : "tools");
+                return response;
+            } catch (ProviderFailure error) {
+                trace.emit("ProviderRequestFailed", round, error.kind().name());
+                if (attempt >= MAX_ATTEMPTS || emitted.get() || !error.retryable()
+                        || error.retryAfterMillis() > 30_000) throw error;
+                long delay = Math.max(error.retryAfterMillis(),
+                        (250L << (attempt - 1)) + ThreadLocalRandom.current().nextLong(100));
+                trace.emit("RetryScheduled", round, "delayMs=" + delay);
+                Thread.sleep(delay);
+            }
+        }
+    }
+
+    private static void checkCancelled() throws InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+    }
+
+    private void runTools(Conversation conversation, String text, List<ToolCall> calls,
+                          ToolExecutor executor, RunTrace trace, int round) throws Exception {
+        if (calls.size() > 64) throw new AgentLoopException("Too many tools in one turn");
+        Set<String> ids = new HashSet<>();
+        for (ToolCall call : calls) {
+            if (call.id().isBlank() || call.name().isBlank() || !ids.add(call.id()))
+                throw new AgentLoopException("Invalid or duplicate tool call identifier");
+        }
+        conversation.addMessage(new Message(Message.Role.ASSISTANT, text, calls));
+        int appended = 0;
+        try {
+            while (appended < calls.size()) {
+                checkCancelled();
+                int start = appended;
+                int end = start + 1;
+                if (executor.readOnly(calls.get(start))) {
+                    while (end < calls.size() && end - start < MAX_PARALLEL && executor.readOnly(calls.get(end))) end++;
+                }
+                var batch = new ArrayList<FutureTask<ToolResult>>();
+                for (int i = start; i < end; i++) {
+                    checkCancelled();
+                    var call = calls.get(i);
+                    String label = "index=" + i + " tool=" + executor.label(call);
+                    trace.emit("PermissionRequested", round, label);
+                    boolean approved = permissions.approve(call);
+                    trace.emit("PermissionResolved", round, label + (approved ? " allowed" : " denied"));
+                    batch.add(new FutureTask<>(() -> approved
+                            ? execute(executor, call, trace, round, label)
+                            : ToolResult.error(call.id(), "Permission denied: " + call.name())));
+                }
+                try {
+                    for (var task : batch) {
+                        checkCancelled();
+                        Thread.startVirtualThread(task);
                     }
-
-                    if (toolCalls.isEmpty()) {
-                        // Edge case: text-only but wrapped in ToolUse — provider anomaly
-                        log.warn("Provider returned ToolUse with empty toolCalls — treating as final answer");
-                        conversation.addMessage(Message.assistant(text != null ? text : ""));
-                        return responseBuilder.toString();
-                    }
-
-                    // Add assistant message with tool calls
-                    conversation.addMessage(new Message(Message.Role.ASSISTANT,
-                            text != null ? text : "", toolCalls));
-
-                    // Execute each tool call and append results
-                    for (ToolCall tc : toolCalls) {
-                        log.debug("Executing tool: {} (id={})", tc.name(), tc.id());
-                        ToolResult result;
-
-                        // Check permissions
-                        if (!permissions.isAllowed(tc.name())) {
-                            result = ToolResult.error(tc.id(),
-                                    "Tool execution denied: permission level is NONE");
-                        } else if (permissions.shouldAsk(tc.name())) {
-                            result = ToolResult.error(tc.id(),
-                                    "Tool execution requires user confirmation: " + tc.name()
-                                    + " (permission level is ASK)");
-                        } else {
-                            try {
-                                result = toolExecutor.execute(tc);
-                            } catch (Exception e) {
-                                log.error("Tool execution failed: {} - {}", tc.name(), e.getMessage());
-                                result = ToolResult.error(tc.id(),
-                                        "Tool execution error: " + e.getMessage());
-                            }
-                        }
+                    for (var task : batch) {
+                        var result = task.get();
                         conversation.addMessage(Message.tool(result.toolCallId(),
                                 (result.isError() ? "[ERROR] " : "") + result.content()));
+                        trace.emit("ToolResultAppended", round, "index=" + appended++);
                     }
+                } catch (ExecutionException e) {
+                    if (e.getCause() instanceof InterruptedException) throw new InterruptedException();
+                    if (e.getCause() instanceof CancellationException cancelled) throw cancelled;
+                    throw e;
+                } finally {
+                    batch.forEach(task -> task.cancel(true));
                 }
             }
-
-            // If this was the last allowed round, execute any pending tool calls then get final answer
-            if (round == config.maxToolRounds() - 1) {
-                log.warn("Reached maximum tool rounds ({})", config.maxToolRounds());
-                conversation.addMessage(Message.system(
-                        "Maximum tool rounds reached. Summarize what you have found so far and provide your final answer now."));
-
-                try {
-                    List<Message> finalMessages = conversation.buildModelMessages();
-                    LoopResponse finalResponse = provider.complete(finalMessages, onToken);
-                    if (finalResponse instanceof LoopResponse.Text(var text)) {
-                        responseBuilder.append(text);
-                        conversation.addMessage(Message.assistant(text));
-                    } else if (finalResponse instanceof LoopResponse.ToolUse(var text, var toolCalls)) {
-                        // Model still wants tools — execute them so it has the data, then force text
-                        if (text != null && !text.isBlank()) {
-                            responseBuilder.append(text);
-                        }
-                        conversation.addMessage(new Message(Message.Role.ASSISTANT,
-                                text != null ? text : "", toolCalls));
-                        for (ToolCall tc : toolCalls) {
-                            ToolResult result;
-                            try {
-                                result = toolExecutor.execute(tc);
-                            } catch (Exception e) {
-                                result = ToolResult.error(tc.id(), "Tool execution error: " + e.getMessage());
-                            }
-                            conversation.addMessage(Message.tool(result.toolCallId(),
-                                    (result.isError() ? "[ERROR] " : "") + result.content()));
-                        }
-                        // One final call — tools are no longer available
-                        try {
-                            LoopResponse forcedResponse = provider.complete(
-                                    conversation.buildModelMessages(), onToken);
-                            if (forcedResponse instanceof LoopResponse.Text(var t)) {
-                                responseBuilder.append(t);
-                                conversation.addMessage(Message.assistant(t));
-                            } else if (forcedResponse instanceof LoopResponse.ToolUse(var t, var ignored)) {
-                                if (t != null && !t.isBlank()) responseBuilder.append(t);
-                            }
-                        } catch (Exception e) {
-                            log.error("Failed to get forced final answer: {}", e.getMessage());
-                        }
-                    }
-                } catch (Exception e) {
-                    log.error("Failed to get final answer after max rounds: {}", e.getMessage());
-                }
-                return responseBuilder.toString();
+        } finally {
+            // A cancelled turn must never leave dangling tool calls in a resumable session.
+            while (appended < calls.size()) {
+                conversation.addMessage(Message.tool(calls.get(appended++).id(),
+                        "[ERROR] Interrupted. Verify any side effects before retrying."));
             }
         }
-
-        return responseBuilder.toString();
     }
 
-    /**
-     * Convenience overload without streaming callback.
-     */
-    public String run(Conversation conversation, ProviderCallback provider,
-                       ToolExecutor toolExecutor) throws AgentLoopException {
-        return run(conversation, provider, toolExecutor, null);
+    private ToolResult execute(ToolExecutor executor, ToolCall call, RunTrace trace, int round,
+                               String label) throws InterruptedException {
+        checkCancelled();
+        long start = System.nanoTime();
+        trace.emit("ToolCallStarted", round, label);
+        ToolResult result;
+        try {
+            result = executor.execute(call, trace.id());
+            if (!call.id().equals(result.toolCallId())) throw new IllegalStateException("Mismatched tool result");
+        } catch (InterruptedException | CancellationException e) {
+            throw e;
+        } catch (Exception e) {
+            result = ToolResult.error(call.id(), "Tool execution failed: " + e.getMessage());
+        }
+        trace.emit("ToolCallFinished", round, label + " status=" + (result.isError() ? result.errorType() : "ok")
+                + " ms=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                + " truncated=" + result.truncated() + (result.exitCode() == null ? "" : " exit=" + result.exitCode()));
+        return result;
     }
 
-    // --- Inner types ---
-
-    /**
-     * Typed response from a provider call — no JSON round-trip needed.
-     *
-     * <p>Two variants:
-     * <ul>
-     *   <li>{@link Text} — a final text response with no tool calls</li>
-     *   <li>{@link ToolUse} — text content plus one or more tool invocation requests</li>
-     * </ul>
-     */
     public sealed interface LoopResponse {
-        /** A plain text response — the agent is finished. */
         record Text(String content) implements LoopResponse {}
-
-        /** Text content accompanied by tool calls. Text may be empty if purely tool calls. */
-        record ToolUse(String text, java.util.List<ToolCall> toolCalls) implements LoopResponse {}
+        record ToolUse(String text, List<ToolCall> toolCalls) implements LoopResponse {}
     }
 
-    /**
-     * Callback for sending messages to the model provider.
-     *
-     * <p>Implementations should serialize the messages into the
-     * provider's API format, make the HTTP request, and return a
-     * typed {@link LoopResponse}. The {@code onToken} callback
-     * receives streaming text tokens as they arrive (may be null
-     * if the caller doesn't need streaming).</p>
-     */
     @FunctionalInterface
     public interface ProviderCallback {
-        /**
-         * Sends a list of messages to the model.
-         *
-         * @param messages the conversation messages to send
-         * @param onToken  consumer for streaming text tokens (may be {@code null})
-         * @return a typed response with text and/or tool calls
-         * @throws Exception on network or API errors
-         */
         LoopResponse complete(List<Message> messages, Consumer<String> onToken) throws Exception;
+        default LoopResponse complete(List<Message> messages, Consumer<String> onToken, boolean enableTools)
+                throws Exception { return complete(messages, onToken); }
     }
 
-    /**
-     * Callback for executing a tool call and returning the result.
-     *
-     * <p>Implementations should look up the tool by name, deserialize
-     * the arguments, and invoke the tool. Errors should be reported via
-     * {@link ToolResult#isError()} rather than thrown.</p>
-     */
     @FunctionalInterface
     public interface ToolExecutor {
-        /**
-         * Executes a tool call.
-         *
-         * @param call the tool call to execute
-         * @return the result of execution
-         * @throws Exception if the tool cannot be executed at all
-         */
         ToolResult execute(ToolCall call) throws Exception;
+        default ToolResult execute(ToolCall call, String runId) throws Exception { return execute(call); }
+        default boolean readOnly(ToolCall call) { return false; }
+        default String label(ToolCall call) { return "custom"; }
     }
 
-    /**
-     * Exception thrown when the agent loop encounters an unrecoverable error.
-     */
     public static class AgentLoopException extends RuntimeException {
-        public AgentLoopException(String message) {
-            super(message);
-        }
-
-        public AgentLoopException(String message, Throwable cause) {
-            super(message, cause);
-        }
+        public AgentLoopException(String message) { super(message); }
+        public AgentLoopException(String message, Throwable cause) { super(message, cause); }
     }
 }
