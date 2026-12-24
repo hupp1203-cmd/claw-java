@@ -9,3 +9,4 @@ target/
 dependency-reduced-pom.xml
 .claw-java/
 /.claude/settings.json
+__pycache__/
