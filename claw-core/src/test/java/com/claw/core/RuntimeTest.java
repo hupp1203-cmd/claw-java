@@ -129,6 +129,30 @@ class RuntimeTest {
         ContextBuilder.validate(conversation.getMessages());
     }
 
+    @Test void modelContextErrorUsesOneSmallerView() {
+        var conv = new Conversation(List.of(Message.user("read file"),new Message(Message.Role.ASSISTANT,"",List.of(call)),
+                Message.tool("a","large ".repeat(5000))));
+        var loop = new AgentLoop(config,new PermissionManager(),events::add,null);
+        AtomicInteger requests = new AtomicInteger();
+        String answer = loop.run(conv,(messages,tokens) -> {
+            if (requests.incrementAndGet() == 1)
+                throw new ProviderFailure(ProviderFailure.Kind.CONTEXT_LIMIT,"context overflow",0);
+            assertTrue(messages.getLast().textContent().length()<512);
+            return new Text("ok");
+        },failTool);
+        assertEquals("ok",answer);
+        assertEquals(2,requests.get());
+        assertEquals(30000,conv.getMessages().get(2).textContent().length());
+    }
+
+    @Test void oversizedPromptDoesNotPolluteSession() {
+        var engine = new QueryEngine(config,(m,s)->new Text("ok"),failTool);
+        engine.setInputBudget(20);
+        assertThrows(AgentLoop.AgentLoopException.class,()->engine.chat("token ".repeat(300)));
+        assertEquals(0,engine.messageCount());
+        assertEquals("ok",engine.chat("hi"));
+    }
+
     @Test void contextBudgetDoesNotDestroyHistory() {
         var conv = new Conversation(List.of(Message.user("goal"),new Message(Message.Role.ASSISTANT,"",List.of(call)),
                 Message.tool("a","line\n".repeat(5000))));

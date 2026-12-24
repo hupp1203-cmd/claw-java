@@ -4,7 +4,7 @@ import java.io.IOException;
 
 /** Stable categories shared by HTTP adapters and the retry policy. Never embeds a response body. */
 public final class ProviderFailure extends IOException {
-    public enum Kind { AUTH, INVALID_REQUEST, RATE_LIMIT, SERVER, NETWORK, PROTOCOL, TIMEOUT }
+    public enum Kind { AUTH, INVALID_REQUEST, CONTEXT_LIMIT, RATE_LIMIT, SERVER, NETWORK, PROTOCOL, TIMEOUT }
     private final Kind kind;
     private final long retryAfterMillis;
 

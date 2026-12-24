@@ -130,6 +130,7 @@ public class AgentLoop {
             if (!token.isEmpty()) emitted.set(true);
             onToken.accept(token);
         };
+        boolean reduced = false;
         for (int attempt = 1; ; attempt++) {
             checkCancelled();
             trace.emit("ProviderRequestStarted", round, "attempt=" + attempt + " tools=" + enableTools);
@@ -139,8 +140,17 @@ public class AgentLoop {
                 return response;
             } catch (ProviderFailure error) {
                 trace.emit("ProviderRequestFailed", round, error.kind().name());
-                if (attempt >= MAX_ATTEMPTS || emitted.get() || !error.retryable()
-                        || error.retryAfterMillis() > 30_000) throw error;
+                if (attempt >= MAX_ATTEMPTS || emitted.get()) throw error;
+                if (error.kind() == ProviderFailure.Kind.CONTEXT_LIMIT && !reduced) {
+                    var smaller = ContextBuilder.reduced(messages);
+                    if (smaller == messages) throw error;
+                    messages = smaller;
+                    reduced = true;
+                    trace.emit("RetryScheduled",round,"reason=CONTEXT_LIMIT attempt=" + (attempt+1));
+                    trace.emit("ContextBuilt",round,"tokens=" + TokenCounter.countMessages(messages) + " reduced=true");
+                    continue;
+                }
+                if (!error.retryable() || error.retryAfterMillis() > 30_000) throw error;
                 long delay = Math.max(error.retryAfterMillis(),
                         (250L << (attempt - 1)) + ThreadLocalRandom.current().nextLong(100));
                 trace.emit("RetryScheduled", round, "delayMs=" + delay + " reason=" + error.kind() + " attempt=" + (attempt+1));

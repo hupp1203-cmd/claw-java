@@ -49,7 +49,10 @@ public class QueryEngine {
     public void setOnToken(Consumer<String> onToken) { this.onToken = onToken; }
 
     public String chat(String userMessage) {
-        conversation.addMessage(Message.user(Objects.requireNonNull(userMessage)));
+        Message input = Message.user(Objects.requireNonNull(userMessage));
+        if (TokenCounter.countMessage(input) > loop.inputBudget())
+            throw new AgentLoop.AgentLoopException("Prompt alone exceeds the input budget");
+        conversation.addMessage(input);
         return continue_();
     }
 

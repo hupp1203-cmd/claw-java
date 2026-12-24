@@ -32,6 +32,33 @@ public final class ContextBuilder {
         return new Snapshot(List.copyOf(messages), tokens, trimmed);
     }
 
+    /** A single recovery view for server context errors. Keep the original stored history unchanged. */
+    static List<Message> reduced(List<Message> messages) {
+        int firstUser = -1, lastUser = -1;
+        for (int i = 0; i < messages.size(); i++) {
+            if (messages.get(i).role() == Message.Role.USER) {
+                if (firstUser < 0) firstUser = i;
+                lastUser = i;
+            }
+        }
+        if (firstUser < 0) return messages;
+        var reduced = new ArrayList<>(messages);
+        if (lastUser > firstUser + 2) {
+            reduced.subList(firstUser + 1,lastUser).clear();
+            reduced.add(firstUser + 1,Message.assistant("[Older turns omitted due to model context limit.]"));
+        }
+        for (int i = 0; i < reduced.size(); i++) {
+            var message = reduced.get(i);
+            String text = message.textContent();
+            if (message.role() == Message.Role.TOOL && text != null && text.length() > 512) {
+                reduced.set(i,Message.tool(message.toolCallId(),text.substring(0,256) + "\n[Tool result shortened]"));
+            }
+        }
+        validate(reduced);
+        return TokenCounter.countMessages(reduced) < TokenCounter.countMessages(messages)
+                ? List.copyOf(reduced) : messages;
+    }
+
     public static void validate(List<Message> messages) {
         Set<String> pending = new HashSet<>();
         for (Message message : messages) {

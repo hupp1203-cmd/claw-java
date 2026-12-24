@@ -55,7 +55,15 @@ abstract class HttpProvider implements Provider {
         var call = CLIENT.newCall(builder.build());
         var task = new FutureTask<>(() -> {
             try (Response response = call.execute()) {
-                if (!response.isSuccessful()) throw httpError(response.code(),response.header("Retry-After"));
+                if (!response.isSuccessful()) {
+                    if (response.code() == 400 && response.body() != null) {
+                        String error = response.peekBody(8192).string();
+                        if (error.contains("context_length_exceeded") || error.contains("prompt is too long")
+                                || error.contains("maximum context length"))
+                            throw new ProviderFailure(Kind.CONTEXT_LIMIT, "Model context limit exceeded",0);
+                    }
+                    throw httpError(response.code(),response.header("Retry-After"));
+                }
                 var payload = response.body();
                 if (payload == null) throw ProviderResponse.malformed();
                 if (stream && (payload.contentType() == null || !payload.contentType().subtype().contains("json"))) {
@@ -91,6 +99,7 @@ abstract class HttpProvider implements Provider {
         Kind kind = switch (code) {
             case 401,403 -> Kind.AUTH;
             case 408 -> Kind.TIMEOUT;
+            case 413 -> Kind.CONTEXT_LIMIT;
             case 429 -> Kind.RATE_LIMIT;
             default -> code >= 500 ? Kind.SERVER : Kind.INVALID_REQUEST;
         };
