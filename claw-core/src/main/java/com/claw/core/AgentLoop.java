@@ -177,7 +177,7 @@ public class AgentLoop {
                     var call = calls.get(i);
                     String label = "index=" + i + " tool=" + executor.label(call);
                     trace.emit("PermissionRequested", round, label);
-                    boolean approved = permissions.approve(call);
+                    boolean approved = permissions.approve(call, executor.readOnly(call));
                     trace.emit("PermissionResolved", round, label + (approved ? " allowed" : " denied"));
                     batch.add(new FutureTask<>(() -> approved
                             ? execute(executor, call, trace, round, label)

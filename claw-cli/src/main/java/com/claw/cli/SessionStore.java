@@ -1,129 +1,116 @@
 package com.claw.cli;
 
-import com.claw.core.model.Conversation;
-import com.claw.core.model.Message;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import com.claw.core.ContextBuilder;
+import com.claw.core.model.*;
+import com.fasterxml.jackson.databind.*;
+import java.io.*;
+import java.nio.file.*;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.stream.Stream;
+import java.util.*;
 
-/**
- * Saves and loads conversation sessions as JSON files.
- */
+/** Atomic snapshots, with backwards-compatible loading for v1.1 sessions. */
 final class SessionStore {
+    static final Path DIRECTORY = Path.of(System.getProperty("user.home"), ".claw-java", "sessions");
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+            .withZone(ZoneId.systemDefault());
 
-    private static final Path SESSIONS_DIR = Path.of(
-            System.getProperty("user.home"), ".claw-java", "sessions");
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .enable(SerializationFeature.INDENT_OUTPUT);
-    private static final DateTimeFormatter FMT =
-            DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
+    record SessionInfo(String id, String model, String time, int messageCount) {
+        String shortId() { return id.substring(0, Math.min(8,id.length())); }
+    }
+    record Saved(String id, String provider, String model, Conversation conversation) {}
 
-    /** Save a conversation with metadata. */
-    static void save(String sessionId, String model, String provider,
-                     Conversation conversation) {
+    static void save(String id, String model, String provider, Conversation conversation) throws IOException {
+        if (conversation.messageCount() == 0 && conversation.pins().isEmpty()) return;
+        if (!UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException("Invalid session ID");
+        ContextBuilder.validate(conversation.getMessages());
+        Files.createDirectories(DIRECTORY);
+        var record = new LinkedHashMap<String,Object>();
+        record.put("sessionId",id);
+        record.put("model",model);
+        record.put("provider",provider);
+        record.put("savedAt",Instant.now().toString());
+        record.put("systemPrompt",conversation.getSystemPrompt());
+        record.put("pins",conversation.pins());
+        record.put("messages",conversation.getMessages());
+        Path file = DIRECTORY.resolve(id + ".json");
+        Path temp = Files.createTempFile(DIRECTORY,"save-", ".tmp");
         try {
-            Files.createDirectories(SESSIONS_DIR);
-            var record = new LinkedHashMap<String, Object>();
-            record.put("sessionId", sessionId);
-            record.put("model", model);
-            record.put("provider", provider);
-            record.put("savedAt", Instant.now().toString());
-            if (conversation.getSystemPrompt() != null) {
-                record.put("systemPrompt", conversation.getSystemPrompt());
+            JSON.writeValue(temp.toFile(),record);
+            try {
+                Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp,file,StandardCopyOption.REPLACE_EXISTING);
             }
-            record.put("messages", conversation.getMessages());
-            MAPPER.writeValue(SESSIONS_DIR.resolve(sessionId + ".json").toFile(), record);
-        } catch (IOException e) {
-            // best-effort save, don't crash
+        } finally {
+            Files.deleteIfExists(temp);
         }
     }
 
-    /** List all saved sessions, most recent first. */
-    static List<SessionInfo> list() {
+    static void save(ClawContext context) throws IOException {
+        save(context.engine().getSessionId(),context.model(),context.config().provider(),
+                context.engine().getConversation());
+    }
+
+    static List<Path> files(Path directory, String extension) throws IOException {
+        if (!Files.isDirectory(directory)) return List.of();
+        try (var entries = Files.list(directory)) {
+            return entries.filter(p -> Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS))
+                    .filter(p -> p.getFileName().toString().matches("[0-9a-f-]{36}\\." + extension))
+                    .sorted(Comparator.comparingLong(p -> -p.toFile().lastModified())).toList();
+        }
+    }
+
+    static Path resolve(Path directory, String id, String extension) throws IOException {
+        var files = files(directory,extension);
+        if (id.equals("last") && !files.isEmpty()) return files.getFirst();
+        if (!id.matches("[0-9a-f-]{1,36}")) throw new IllegalArgumentException("Invalid or missing ID");
+        var matches = files.stream().filter(p -> p.getFileName().toString().startsWith(id)).limit(2).toList();
+        if (matches.size() > 1) throw new IllegalArgumentException("Ambiguous ID. Use a longer prefix.");
+        if (matches.isEmpty()) throw new IllegalArgumentException("No matching ID: " + id);
+        return matches.getFirst();
+    }
+
+    static List<SessionInfo> list() throws IOException {
         var result = new ArrayList<SessionInfo>();
-        try {
-            Files.createDirectories(SESSIONS_DIR);
-            try (Stream<Path> files = Files.list(SESSIONS_DIR)) {
-                files.filter(p -> p.toString().endsWith(".json"))
-                        .sorted(Comparator.comparingLong(
-                                p -> -p.toFile().lastModified()))
-                        .forEach(p -> {
-                            try {
-                                var node = MAPPER.readTree(p.toFile());
-                                if (!node.has("sessionId")) return;
-                                var id = node.get("sessionId").asText();
-                                var model = node.has("model") ? node.get("model").asText() : "?";
-                                var time = node.has("savedAt")
-                                        ? parseTime(node.get("savedAt").asText())
-                                        : "unknown";
-                                int msgs = node.has("messages") ? node.get("messages").size() : 0;
-                                result.add(new SessionInfo(id, model, time, msgs));
-                            } catch (IOException ignored) {
-                            }
-                        });
+        for (Path file : files(DIRECTORY,"json")) {
+            try {
+                var data = JSON.readTree(file.toFile());
+                String id = data.path("sessionId").asText();
+                if (!file.getFileName().toString().equals(id + ".json")) continue;
+                var time = TIME.format(Instant.parse(data.path("savedAt").asText()));
+                result.add(new SessionInfo(id,data.path("model").asText("?"),time,data.path("messages").size()));
+            } catch (IOException | RuntimeException ignored) {
+                // A single corrupt snapshot must not hide the rest.
             }
-        } catch (IOException ignored) {
         }
         return result;
     }
 
-    /** Load a saved conversation by session ID (exact or prefix match). */
-    static Conversation load(String sessionId) {
-        Path file = SESSIONS_DIR.resolve(sessionId + ".json");
-        if (!Files.exists(file)) {
-            // Try prefix match for short IDs
-            try {
-                Files.createDirectories(SESSIONS_DIR);
-                try (var files = Files.list(SESSIONS_DIR)) {
-                    var match = files
-                            .filter(p -> p.getFileName().toString().startsWith(sessionId))
-                            .findFirst();
-                    file = match.orElse(null);
-                }
-            } catch (IOException e) {
-                return null;
-            }
-        }
-        if (file == null || !Files.exists(file)) return null;
+    static Saved load(String prefix) throws IOException {
+        var file = resolve(DIRECTORY,prefix,"json");
         try {
-            var node = MAPPER.readTree(file.toFile());
-            var msgs = new ArrayList<Message>();
-            if (node.has("messages")) {
-                for (var m : node.get("messages")) {
-                    Message msg = MAPPER.convertValue(m, Message.class);
-                    msgs.add(msg);
-                }
-            }
-            var conv = new Conversation(msgs);
-            if (node.has("systemPrompt")) {
-                conv.setSystemPrompt(node.get("systemPrompt").asText());
-            }
-            return conv;
-        } catch (IOException e) {
-            return null;
+            var data = JSON.readTree(file.toFile());
+            String id = data.path("sessionId").asText();
+            if (!file.getFileName().toString().equals(id + ".json") || !data.path("messages").isArray())
+                throw new IllegalArgumentException();
+            var conversation = new Conversation();
+            for (var m : data.get("messages")) conversation.addMessage(JSON.treeToValue(m,Message.class));
+            ContextBuilder.validate(conversation.getMessages());
+            conversation.setSystemPrompt(data.path("systemPrompt").asText(null));
+            for (var pin : data.path("pins")) conversation.pin(pin.asText());
+            return new Saved(id,data.path("provider").asText(),data.path("model").asText(),conversation);
+        } catch (IOException | RuntimeException e) {
+            throw new IOException("Invalid session: " + file.getFileName(),e);
         }
     }
 
-    private static String parseTime(String iso) {
-        try {
-            return FMT.format(Instant.parse(iso));
-        } catch (Exception e) {
-            return iso;
-        }
-    }
-
-    record SessionInfo(String id, String model, String time, int messageCount) {
-        String shortId() { return id.length() > 8 ? id.substring(0, 8) : id; }
+    static void restore(ClawContext context, Saved saved) {
+        if (!context.config().provider().equals(saved.provider()))
+            throw new IllegalArgumentException("Session belongs to provider " + saved.provider()
+                    + ". Restart with the matching --provider.");
+        context.engine().resume(saved.id(),saved.conversation());
     }
 }

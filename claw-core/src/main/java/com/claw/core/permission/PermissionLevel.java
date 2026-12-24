@@ -14,6 +14,8 @@ package com.claw.core.permission;
 public enum PermissionLevel {
     /** No tool execution permitted. */
     NONE,
+    /** Allow only tools explicitly advertised as read-only. */
+    READ_ONLY,
     /** Ask the user before every tool invocation. */
     ASK,
     /** Allow all tools without prompting. */

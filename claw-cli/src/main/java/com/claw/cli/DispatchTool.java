@@ -3,6 +3,11 @@ package com.claw.cli;
 import com.claw.core.AgentConfig;
 import com.claw.core.AgentLoop;
 import com.claw.core.SubAgentDispatcher;
+import com.claw.core.SubAgent;
+import com.claw.core.permission.PermissionLevel;
+import com.claw.core.permission.PermissionManager;
+import com.claw.core.trace.RunTrace;
+import java.util.function.Consumer;
 import com.claw.tools.Tool;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,6 +42,9 @@ public final class DispatchTool implements Tool {
     private static final int MAX_AGENTS = 10;
     private static final Duration AGENT_TIMEOUT = Duration.ofMinutes(3);
 
+    private final Consumer<RunTrace.Event> sink;
+    private final String parentId;
+    private final int budget;
     private final AgentConfig config;
     private final AgentLoop.ProviderCallback provider;
     private final AgentLoop.ToolExecutor toolExecutor;
@@ -44,6 +52,14 @@ public final class DispatchTool implements Tool {
     public DispatchTool(AgentConfig config,
                         AgentLoop.ProviderCallback provider,
                         AgentLoop.ToolExecutor toolExecutor) {
+        this(config, provider, toolExecutor, event -> {}, null, com.claw.core.ContextBuilder.DEFAULT_INPUT_BUDGET);
+    }
+
+    DispatchTool(AgentConfig config, AgentLoop.ProviderCallback provider, AgentLoop.ToolExecutor toolExecutor,
+                 Consumer<RunTrace.Event> sink, String parentId, int budget) {
+        this.sink = sink;
+        this.parentId = parentId;
+        this.budget = budget;
         this.config = config;
         this.provider = provider;
         this.toolExecutor = toolExecutor;
@@ -57,7 +73,7 @@ public final class DispatchTool implements Tool {
     @Override
     public String description() {
         return "Dispatch multiple sub-agents to run in parallel. Each sub-agent independently " +
-               "executes its task using the same tools as the main agent. Use this when you need " +
+               "can only use local read-only file tools. Use this when you need " +
                "to search or analyze multiple independent topics simultaneously. " +
                "Results are returned merged when all agents complete.";
     }
@@ -126,6 +142,11 @@ public final class DispatchTool implements Tool {
                 Math.min(config.maxToolRounds(), 20));
 
         var dispatcher = new SubAgentDispatcher(subConfig, provider, toolExecutor, AGENT_TIMEOUT);
-        return dispatcher.dispatchAndMerge(specs);
+        var agents = specs.stream().map(spec -> {
+            var loop = new AgentLoop(subConfig, new PermissionManager(PermissionLevel.READ_ONLY), sink, parentId);
+            loop.setInputBudget(budget);
+            return new SubAgent(spec.name(), spec.task(), subConfig, provider, toolExecutor, loop);
+        }).toList();
+        return SubAgentDispatcher.merge(dispatcher.dispatch(agents));
     }
 }

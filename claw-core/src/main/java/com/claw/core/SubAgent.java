@@ -20,6 +20,7 @@ public final class SubAgent {
 
     private static final Logger log = LoggerFactory.getLogger(SubAgent.class);
 
+    private final AgentLoop loop;
     private final String name;
     private final String task;
     private final AgentConfig config;
@@ -37,6 +38,12 @@ public final class SubAgent {
                     AgentConfig config,
                     AgentLoop.ProviderCallback provider,
                     AgentLoop.ToolExecutor toolExecutor) {
+        this(name, task, config, provider, toolExecutor, new AgentLoop(config));
+    }
+
+    public SubAgent(String name, String task, AgentConfig config, AgentLoop.ProviderCallback provider,
+                    AgentLoop.ToolExecutor toolExecutor, AgentLoop loop) {
+        this.loop = loop;
         this.name = Objects.requireNonNull(name);
         this.task = Objects.requireNonNull(task);
         this.config = Objects.requireNonNull(config);
@@ -52,7 +59,7 @@ public final class SubAgent {
      * Blocks the calling thread until done.
      */
     public SubAgentResult run() {
-        log.debug("[{}] starting task: {}", name, task.length() > 80 ? task.substring(0, 80) + "..." : task);
+
         long startMs = System.currentTimeMillis();
 
         var conversation = new Conversation();
@@ -61,7 +68,7 @@ public final class SubAgent {
         }
         conversation.addMessage(Message.user(task));
 
-        var loop = new AgentLoop(config);
+
         try {
             String result = loop.run(conversation, provider, toolExecutor, null);
             long elapsed = System.currentTimeMillis() - startMs;

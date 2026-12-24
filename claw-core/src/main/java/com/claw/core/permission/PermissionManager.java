@@ -38,10 +38,13 @@ public class PermissionManager {
     }
 
     public boolean isAllowed(String name) {
-        return level != PermissionLevel.NONE && rules.getOrDefault(name, true);
+        return level != PermissionLevel.READ_ONLY && level != PermissionLevel.NONE && rules.getOrDefault(name, true);
     }
 
-    public synchronized boolean approve(ToolCall call) {
+    public boolean approve(ToolCall call) { return approve(call, false); }
+
+    public synchronized boolean approve(ToolCall call, boolean readOnly) {
+        if (level == PermissionLevel.READ_ONLY) return readOnly;
         if (!shouldAsk(call.name())) return isAllowed(call.name());
         Decision answer = prompt.apply(call);
         if (answer == Decision.ALWAYS || answer == Decision.NEVER)
