@@ -34,6 +34,7 @@ public final class ClawApplication {
               --allow edit,write_file  add named tools to read-only mode
               --resume ID              restore matching session (prefix or last)
               --max-rounds N           tool rounds (default 25)
+              --timeout SECONDS        batch deadline, including tools and retries
               --budget N               estimated input tokens (default 64000)
               --verbose                emit tool and retry events to stderr
               --no-save                do not save conversation content
@@ -52,7 +53,13 @@ public final class ClawApplication {
         try {
             return execute(args,input,out,err,tty);
         } catch (Exception e) {
-            int code = e instanceof CancellationException ? 130 : e instanceof IllegalArgumentException ? 2 : 1;
+            int code = switch (e) {
+                case CancellationException ignored -> 130;
+                case InterruptedException ignored -> 130;
+                case java.util.concurrent.TimeoutException ignored -> 124;
+                case IllegalArgumentException ignored -> 2;
+                default -> 1;
+            };
             String message = Objects.toString(e.getMessage(),e.getClass().getSimpleName());
             if (json) out.println(JSON.valueToTree(Map.of("ok",false,"error",message,"exitCode",code)));
             else err.println("claw: " + message);
@@ -61,12 +68,13 @@ public final class ClawApplication {
     }
 
     private static int execute(String[] args, InputStream input, PrintStream out, PrintStream err, boolean tty)
-            throws IOException, InterruptedException {
+            throws IOException, InterruptedException, java.util.concurrent.TimeoutException {
         String workdir = null, prompt = null, provider = null, model = null, resume = null, permission = null;
         boolean save = true, trace = true, verbose = false, json = false, markdown = false;
         var grants = new TreeSet<String>();
         Path eval = null, mcp = null;
         String command = "chat", replayId = "last";
+        int timeout = 0;
         int rounds = AgentConfig.DEFAULT_MAX_TOOL_ROUNDS, budget = ContextBuilder.DEFAULT_INPUT_BUDGET, from = 1;
         var options = new ArrayDeque<>(Arrays.asList(args));
         while (!options.isEmpty()) {
@@ -89,6 +97,7 @@ public final class ClawApplication {
                 case "--allow" -> grants.addAll(List.of(value(options,option).split(",",-1)));
                 case "--permission" -> permission = value(options,option);
                 case "--max-rounds" -> rounds = positive(options,option,1000);
+                case "--timeout" -> timeout = positive(options,option,86400);
                 case "--budget" -> budget = positive(options,option,10_000_000);
                 case "--json" -> json = true;
                 case "--no-save" -> save = false;
@@ -165,6 +174,7 @@ public final class ClawApplication {
             return 0;
         }
         boolean interactive = prompt == null && tty && !json;
+        if (interactive && timeout != 0) throw new IllegalArgumentException("--timeout requires batch mode");
         if (!interactive && (prompt == null || prompt.equals("-"))) {
             if (tty && prompt == null) throw new IllegalArgumentException("--json requires -p or piped input");
             byte[] bytes = input.readNBytes(1_048_577);
@@ -204,7 +214,7 @@ public final class ClawApplication {
                 return 0;
             }
             var engine = context.engine();
-            String answer = engine.chat(prompt);
+            String answer = BatchRun.chat(engine,prompt,timeout);
             if (save) SessionStore.save(context);
             if (json) {
                 var result = new LinkedHashMap<String,Object>();

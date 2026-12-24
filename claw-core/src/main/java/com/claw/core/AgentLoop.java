@@ -196,10 +196,11 @@ public class AgentLoop {
                             ? execute(executor, call, trace, round, index, tool)
                             : ToolResult.error(call.id(), "Permission denied: " + call.name())));
                 }
+                var workers = new ArrayList<Thread>();
                 try {
                     for (var task : batch) {
                         checkCancelled();
-                        Thread.startVirtualThread(task);
+                        workers.add(Thread.startVirtualThread(task));
                     }
                     for (var task : batch) {
                         var result = task.get();
@@ -215,6 +216,12 @@ public class AgentLoop {
                     throw e;
                 } finally {
                     batch.forEach(task -> task.cancel(true));
+                    // Give interrupted process tools a bounded opportunity to reap their children before CLI exit.
+                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(750);
+                    for (Thread worker : workers) {
+                        long left = deadline - System.nanoTime();
+                        if (worker.isAlive() && left > 0) worker.join(java.time.Duration.ofNanos(left));
+                    }
                 }
             }
         } finally {

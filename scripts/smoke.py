@@ -59,7 +59,7 @@ class Model(BaseHTTPRequestHandler):
             name, args = {
                 "mcp": ("mcp__local__echo", {"text": "hello"}),
                 "scan": ("find", {"glob": "*.java"}),
-                "bash": ("bash", {"command": "sleep 12; echo late > late.txt"}),
+                "bash": ("bash", {"command": "echo $$ > shell.pid; sleep 12; echo late > late.txt"}),
                 "write": ("write_file", {"path": "test.txt", "content": "test"}),
             }[prompt]
             message = {"content": "checking", "tool_calls": [{"index": 0, "id": "abc",
@@ -117,9 +117,19 @@ def smoke(server):
             "command": sys.executable, "args": [str(ROOT / "scripts/echo_mcp.py")]}}}))
         assert "denied" in run("-p","mcp","--mcp-config",str(config))["answer"]
         assert "Echo: hello" in run("-p","mcp","--mcp-config",str(config),"--allow","mcp__local__echo")["answer"]
+        stopped = run("-p", "bash", "--allow", "bash", "--timeout", "3", code=124)
+        assert not stopped["ok"] and "timed out" in stopped["error"]
+        pid = int((work / "shell.pid").read_text())
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("Bash still alive after deadline")
+        assert not (work / "late.txt").exists()
         events = (home / ".claw-java/runs" / (resumed["runId"] + ".jsonl")).read_text()
         assert "RetryScheduled" in events and "fake-only" not in events
-        print("PASS: stdin, JSON, space in workdir, tools, permissions, session, 429, 401, Anthropic, MCP")
+        print("PASS: stdin, JSON, space in workdir, tools, permissions, session, 429, 401, Anthropic, MCP, timeout")
 
 
 if __name__ == "__main__":

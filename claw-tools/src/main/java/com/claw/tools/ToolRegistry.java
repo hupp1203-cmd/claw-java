@@ -32,7 +32,7 @@ public class ToolRegistry {
         }
         if (Thread.interrupted()) throw new InterruptedException();
         var task = new FutureTask<>(() -> tool.run(arguments));
-        Thread.startVirtualThread(task);
+        Thread worker = Thread.startVirtualThread(task);
         try {
             return task.get(tool.timeout().toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
@@ -44,7 +44,7 @@ public class ToolRegistry {
                     cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage());
         } finally {
             // ExecutorService.close() would wait forever for a non-cooperative tool.
-            task.cancel(true);
+            if (task.cancel(true)) worker.join(500);
         }
     }
 
