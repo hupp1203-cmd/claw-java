@@ -1,6 +1,7 @@
 package com.claw.cli;
 
 import com.claw.core.permission.PermissionManager.Decision;
+import com.claw.core.model.TaskBoard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jline.reader.*;
 import org.jline.reader.impl.completer.StringsCompleter;
@@ -19,6 +20,7 @@ public class ClawRepl {
             /tools               Show installed tools
             /pin [text]          Pin a fact, or list pins
             /unpin <number>      Remove a pin
+            /tasks               Show checklist, or use add TEXT, start N, done N, remove N
             /changes             List recent file tool changes, newest first
             /diff [number]       Preview a recorded change
             /undo                Undo the last file tool change if still safe
@@ -49,8 +51,17 @@ public class ClawRepl {
                     .option(LineReader.Option.HISTORY_IGNORE_DUPS,true)
                     .option(LineReader.Option.HISTORY_IGNORE_SPACE,true)
                     .completer(new StringsCompleter("/help","/tools","/exit","/model","/clear","/compact",
-                            "/usage","/changes","/diff","/undo","/context","/permissions","/pin","/unpin","/resume","/debug","/runs","/replay")).build();
+                            "/usage","/tasks","/changes","/diff","/undo","/context","/permissions","/pin","/unpin","/resume","/debug","/runs","/replay")).build();
             context.permissions().setPrompt(this::approve);
+            context.setDisplay(event -> {
+                String prefix = event.parentId() == null ? "" : "child " + event.runId().substring(0,8) + " ";
+                switch (event.event()) {
+                    case "ToolCallStarted" -> print("\n  → " + prefix + event.tool());
+                    case "ToolCallFinished" -> print("  ← " + prefix + event.tool() + " · " + event.status());
+                    case "RetryScheduled" -> print("  ↻ " + prefix + event.detail());
+                    case "CompactionFinished" -> print("  · Context compacted · " + event.detail());
+                }
+            });
             context.engine().setOnToken(token -> {
                 term.writer().print(safe(token));
                 term.flush();
@@ -133,6 +144,22 @@ public class ClawRepl {
                 conv.unpin(Integer.parseInt(arg)-1);
                 persist();
                 print("Pin removed.");
+            }
+            case "/tasks" -> {
+                var tasks = conv.tasks();
+                if (!arg.isEmpty()) {
+                    String[] change = arg.split("\\s+",2);
+                    if (change.length < 2) throw new IllegalArgumentException("Use /tasks add TEXT, start N, done N or remove N");
+                    switch (change[0]) {
+                        case "add" -> tasks.add(change[1]);
+                        case "start" -> tasks.change(Integer.parseInt(change[1]),TaskBoard.Status.active);
+                        case "done" -> tasks.change(Integer.parseInt(change[1]),TaskBoard.Status.done);
+                        case "remove" -> tasks.change(Integer.parseInt(change[1]),null);
+                        default -> throw new IllegalArgumentException("Expected add, start, done or remove");
+                    }
+                    persist();
+                }
+                print(tasks.render());
             }
             case "/changes" -> {
                 var changes = context.history().list();

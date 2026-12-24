@@ -20,10 +20,11 @@ final class SessionStore {
     record SessionInfo(String id, String model, String time, int messageCount) {
         String shortId() { return id.substring(0, Math.min(8,id.length())); }
     }
-    record Saved(String id, String provider, String model, Conversation conversation) {}
+    record Saved(String id, String provider, String model, String workspace, Conversation conversation) {}
 
-    static void save(String id, String model, String provider, Conversation conversation) throws IOException {
-        if (conversation.messageCount() == 0 && conversation.pins().isEmpty()) return;
+    static void save(String id, String model, String provider, Path workspace, Conversation conversation) throws IOException {
+        if (conversation.messageCount() == 0 && conversation.pins().isEmpty()
+                && conversation.tasks().items().isEmpty() && !Files.exists(DIRECTORY.resolve(id + ".json"))) return;
         if (!UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException("Invalid session ID");
         ContextBuilder.validate(conversation.getMessages());
         Files.createDirectories(DIRECTORY);
@@ -34,6 +35,8 @@ final class SessionStore {
         record.put("savedAt",Instant.now().toString());
         record.put("systemPrompt",conversation.getSystemPrompt());
         record.put("pins",conversation.pins());
+        record.put("workspace",workspace.toRealPath().toString());
+        record.put("tasks",conversation.tasks().items());
         record.put("messages",conversation.getMessages());
         Path file = DIRECTORY.resolve(id + ".json");
         Path temp = Files.createTempFile(DIRECTORY,"save-", ".tmp");
@@ -51,7 +54,7 @@ final class SessionStore {
 
     static void save(ClawContext context) throws IOException {
         save(context.engine().getSessionId(),context.model(),context.config().provider(),
-                context.engine().getConversation());
+                context.config().workingDirectory(),context.engine().getConversation());
     }
 
     static List<Path> files(Path directory, String extension) throws IOException {
@@ -101,7 +104,10 @@ final class SessionStore {
             ContextBuilder.validate(conversation.getMessages());
             conversation.setSystemPrompt(data.path("systemPrompt").asText(null));
             for (var pin : data.path("pins")) conversation.pin(pin.asText());
-            return new Saved(id,data.path("provider").asText(),data.path("model").asText(),conversation);
+            if (data.has("tasks"))
+                conversation.tasks().replace(List.of(JSON.treeToValue(data.get("tasks"),TaskBoard.Item[].class)));
+            return new Saved(id,data.path("provider").asText(),data.path("model").asText(),
+                    data.path("workspace").asText(null),conversation);
         } catch (IOException | RuntimeException e) {
             throw new IOException("Invalid session: " + file.getFileName(),e);
         }
@@ -111,6 +117,9 @@ final class SessionStore {
         if (!context.config().provider().equals(saved.provider()))
             throw new IllegalArgumentException("Session belongs to provider " + saved.provider()
                     + ". Restart with the matching --provider.");
+        if (saved.workspace() != null && !context.config().workingDirectory().toAbsolutePath().normalize()
+                .equals(Path.of(saved.workspace())))
+            throw new IllegalArgumentException("Session workspace differs. Use -d " + saved.workspace());
         context.engine().resume(saved.id(),saved.conversation());
         context.history().clear();
         context.resetUsage();

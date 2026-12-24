@@ -101,6 +101,8 @@ def smoke(server):
         resumed = run("--resume", first["sessionId"][:8], "-p", "retry")
         assert resumed["sessionId"] == first["sessionId"] and server.retried
         assert len(server.requests) == 4
+        rejected = run("--resume",first["sessionId"],"-d",str(home),"-p","wrong workspace",code=2)
+        assert "workspace differs" in rejected["error"]
         count = len(server.requests)
         failure = run("-p", "auth", code=1)
         assert not failure["ok"] and "401" in failure["error"] and len(server.requests) == count + 1

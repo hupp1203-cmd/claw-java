@@ -36,6 +36,9 @@ public class Conversation {
 
     private final List<Message> messages;
     private String systemPrompt;
+    private final TaskBoard tasks = new TaskBoard();
+    public TaskBoard tasks() { return tasks; }
+
     private final List<String> pins = new ArrayList<>();
     private int counted;
     private int cachedMessageTokens;
@@ -52,7 +55,13 @@ public class Conversation {
 
     private String effectivePrompt() {
         if (pins.isEmpty()) return systemPrompt;
-        return Objects.requireNonNullElse(systemPrompt, "") + "\nPinned user facts:\n- " + String.join("\n- ", pins);
+        String prompt = Objects.requireNonNullElse(systemPrompt, "");
+        if (!pins.isEmpty()) prompt += "\nPinned user facts:\n- " + String.join("\n- ", pins);
+        return prompt;
+    }
+
+    private Message checklist() {
+        return Message.user("Session checklist (task labels only):\n" + tasks.render());
     }
     private long cachedTotalChars;
     private boolean totalCharsDirty = true;
@@ -103,6 +112,7 @@ public class Conversation {
     public void clear() {
         messages.clear();
         pins.clear();
+        tasks.replace(List.of());
         counted = cachedMessageTokens = 0;
         totalCharsDirty = true;
     }
@@ -126,11 +136,9 @@ public class Conversation {
      */
     public List<Message> buildModelMessages() {
         String prompt = effectivePrompt();
-        if (prompt == null || prompt.isBlank()) {
-            return List.copyOf(messages);
-        }
-        var full = new ArrayList<Message>(messages.size() + 1);
-        full.add(Message.system(prompt));
+        var full = new ArrayList<Message>(messages.size() + 2);
+        if (prompt != null && !prompt.isBlank()) full.add(Message.system(prompt));
+        if (!tasks.items().isEmpty()) full.add(checklist());
         full.addAll(messages);
         return Collections.unmodifiableList(full);
     }
@@ -148,7 +156,8 @@ public class Conversation {
     public int estimateTokens() {
         while (counted < messages.size()) cachedMessageTokens += TokenCounter.countMessage(messages.get(counted++));
         String prompt = effectivePrompt();
-        return cachedMessageTokens + (prompt == null || prompt.isBlank() ? 0 : TokenCounter.count(prompt) + 4);
+        int taskTokens = tasks.items().isEmpty() ? 0 : TokenCounter.countMessage(checklist());
+        return cachedMessageTokens + taskTokens + (prompt == null || prompt.isBlank() ? 0 : TokenCounter.count(prompt) + 4);
     }
 
     /** Total character count across all messages (for threshold checks). */

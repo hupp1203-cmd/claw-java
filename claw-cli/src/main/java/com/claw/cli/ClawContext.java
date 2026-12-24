@@ -26,6 +26,8 @@ public class ClawContext {
     private final QueryEngine engine;
     private final PermissionManager permissions;
     private final Consumer<RunTrace.Event> sink;
+    private volatile Consumer<RunTrace.Event> display = event -> {};
+    void setDisplay(Consumer<RunTrace.Event> display) { this.display = display; }
     private AgentConfig config;
     private Usage usage = Usage.ZERO;
     private int reported;
@@ -63,8 +65,8 @@ public class ClawContext {
         this.registry = registry;
         this.config = config;
         this.permissions = permissions;
-        this.sink = sink;
-        engine = new QueryEngine(config, createProviderCallback(config), createToolExecutor(), permissions, sink);
+        this.sink = sink.andThen(event -> display.accept(event));
+        engine = new QueryEngine(config, createProviderCallback(config), createToolExecutor(), permissions, this.sink);
     }
 
     public Provider provider() { return provider; }
@@ -190,6 +192,7 @@ public class ClawContext {
         registry.register(new WebFetchTool());
         registry.register(new FindTool(directory));
         var context = new ClawContext(provider,registry,cfg,new PermissionManager(level),sink);
+        registry.register(new TodoTool(() -> context.engine().getConversation().tasks()));
         registry.register(new WriteFileTool(directory,context.history));
         registry.register(new EditTool(directory,context.history));
         registry.register(new DispatchTool(cfg,context.callback(cfg,true),context.createToolExecutor()));
