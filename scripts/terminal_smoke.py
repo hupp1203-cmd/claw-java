@@ -87,6 +87,10 @@ def check(server, temporary):
         else:
             raise AssertionError(screen)
         send("/exit")
+        for _ in range(50):
+            if not tmux("list-sessions", check=False):
+                break
+            time.sleep(0.1)
         print("PASS: tmux, Ctrl-C, deny, allow, diff, undo, tasks, model switch, pin, clear and resume")
     finally:
         tmux("kill-server", check=False)
