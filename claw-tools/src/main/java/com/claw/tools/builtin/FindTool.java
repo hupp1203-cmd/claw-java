@@ -1,27 +1,14 @@
 package com.claw.tools.builtin;
 
-import com.claw.tools.Tool;
-
-import java.io.IOException;
-import java.nio.file.FileSystems;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.PathMatcher;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 
-/**
- * Finds files matching a glob pattern under a directory tree.
- * <p>
- * Uses {@link Files#walk(Path, int)} with a {@link PathMatcher} for the glob.
- * Skips hidden directories (names starting with {@code .}) and limits depth to 20.
- * Results are returned as one path per line, sorted.
- * </p>
- */
-public class FindTool implements Tool {
+public class FindTool extends WorkspaceTool {
+    public FindTool() { this(null); }
+    public FindTool(Path directory) { super(directory); }
+    @Override public boolean readOnly() { return true; }
 
-    private static final int MAX_DEPTH = 20;
     private static final int DEFAULT_MAX_RESULTS = 200;
     private static final String DEFAULT_PATH = ".";
 
@@ -72,58 +59,17 @@ public class FindTool implements Tool {
                 ? n.intValue()
                 : DEFAULT_MAX_RESULTS;
 
-        Path startPath = Path.of(pathStr);
-        if (!startPath.isAbsolute()) {
-            startPath = workingDirectory().resolve(startPath).normalize();
-        }
-        final Path searchRoot = startPath;
-        if (!Files.exists(searchRoot)) {
-            return "Error: Path not found: " + pathStr;
-        }
-
-        PathMatcher matcher;
-        try {
-            matcher = FileSystems.getDefault().getPathMatcher("glob:" + glob);
-        } catch (Exception e) {
-            return "Error: Invalid glob pattern: " + e.getMessage();
-        }
-
-        StringBuilder results = new StringBuilder();
-        int[] count = {0};
-
-        try (Stream<Path> stream = Files.walk(searchRoot, MAX_DEPTH)) {
-            List<Path> files = stream
-                    .filter(Files::isRegularFile)
-                    .filter(p -> {
-                        // Skip hidden directories
-                        for (int i = searchRoot.getNameCount(); i < p.getNameCount(); i++) {
-                            if (p.getName(i).toString().startsWith(".")) {
-                                return false;
-                            }
-                        }
-                        return true;
-                    })
-                    .filter(p -> matcher.matches(p.getFileName()))
-                    .sorted()
-                    .toList();
-
-            for (Path file : files) {
-                if (count[0] >= maxResults) break;
-                results.append(file.normalize()).append("\n");
-                count[0]++;
-            }
-        } catch (IOException e) {
-            return "Error: Failed to walk directory tree: " + e.getMessage();
-        }
-
-        if (results.isEmpty()) {
-            return "No files found matching glob: " + glob;
-        }
-
-        if (count[0] >= maxResults) {
-            results.append("... (truncated, max ").append(maxResults).append(" results)\n");
-        }
-
-        return results.toString();
+        if (maxResults < 1 || maxResults > DEFAULT_MAX_RESULTS)
+            return "Error: maxResults must be between 1 and 200";
+        var matches = new java.util.ArrayList<String>();
+        SearchTree.walk(resolve(pathStr), glob, file -> {
+            matches.add(file.toString());
+            return matches.size() <= maxResults;
+        });
+        if (matches.isEmpty()) return "No files found matching glob: " + glob;
+        boolean truncated = matches.size() > maxResults;
+        if (truncated) matches.removeLast();
+        matches.sort(String::compareTo);
+        return String.join("\n", matches) + (truncated ? "\n... (truncated, max " + maxResults + " results)" : "");
     }
 }

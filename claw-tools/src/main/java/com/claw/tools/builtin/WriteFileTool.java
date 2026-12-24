@@ -1,7 +1,5 @@
 package com.claw.tools.builtin;
 
-import com.claw.tools.Tool;
-
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -11,7 +9,9 @@ import java.util.Map;
  * Writes content to a file, creating parent directories as needed.
  * Overwrites the file if it already exists.
  */
-public class WriteFileTool implements Tool {
+public class WriteFileTool extends WorkspaceTool {
+    public WriteFileTool() { this(null); }
+    public WriteFileTool(Path directory) { super(directory); }
 
     @Override
     public String name() {
@@ -53,18 +53,10 @@ public class WriteFileTool implements Tool {
             return "Error: content parameter is required";
         }
 
-        Path path = Path.of(pathStr);
-        if (!path.isAbsolute()) {
-            path = workingDirectory().resolve(path).normalize();
+        Path path = resolve(pathStr);
+        synchronized (lock(path)) {
+            write(path, content);
         }
-        Path parent = path.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-
-        Files.writeString(path, content);
-
-        return "File written successfully: " + path.toAbsolutePath()
-                + " (" + content.length() + " bytes)";
+        return "File written successfully: " + path + " (" + Files.size(path) + " bytes)";
     }
 }

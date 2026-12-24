@@ -1,25 +1,24 @@
 package com.claw.tools.builtin;
 
-import com.claw.tools.Tool;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import java.nio.file.Path;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
+import com.claw.tools.Outcome;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Executes shell commands via ProcessBuilder.
  * Captures stdout and stderr using virtual threads. Output limited to 50KB.
  */
-public class BashTool implements Tool {
+public class BashTool extends WorkspaceTool {
+    public BashTool() { this(null); }
+    public BashTool(Path directory) { super(directory); }
 
-    private static final Logger log = LoggerFactory.getLogger(BashTool.class);
     private static final int MAX_OUTPUT_BYTES = 50 * 1024; // 50KB
     private static final long TIMEOUT_SECONDS = 30;
 
@@ -54,73 +53,56 @@ public class BashTool implements Tool {
 
     @Override
     public String execute(Map<String, Object> arguments) throws Exception {
-        String command = (String) arguments.get("command");
-        if (command == null || command.isBlank()) {
-            return "Error: command parameter is required";
-        }
-
-        log.debug("Executing: {}", command);
-
-        ProcessBuilder pb = new ProcessBuilder("bash", "-c", command);
-        pb.directory(workingDirectory().toFile());
-        pb.redirectErrorStream(false);
-        Process process = pb.start();
-
-        StringBuilder stdout = new StringBuilder();
-        StringBuilder stderr = new StringBuilder();
-
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var stdoutFuture = executor.submit(() -> captureStream(process.getInputStream(), stdout, MAX_OUTPUT_BYTES));
-            var stderrFuture = executor.submit(() -> captureStream(process.getErrorStream(), stderr, MAX_OUTPUT_BYTES));
-
-            boolean finished = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                stdoutFuture.cancel(true);
-                stderrFuture.cancel(true);
-                log.warn("Command timed out after {}s: {}", TIMEOUT_SECONDS, command);
-                return "Error: Command timed out after " + TIMEOUT_SECONDS + " seconds";
-            }
-
-            try {
-                stdoutFuture.get(5, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw e;
-            }
-            try {
-                stderrFuture.get(5, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw e;
-            }
-        }
-
-        int exitCode = process.exitValue();
-        var result = new StringBuilder();
-        result.append("Exit code: ").append(exitCode).append("\n");
-        if (!stdout.isEmpty()) {
-            result.append("stdout:\n").append(stdout);
-        }
-        if (!stderr.isEmpty()) {
-            result.append("stderr:\n").append(stderr);
-        }
-        return result.toString();
+        return run(arguments).content();
     }
 
-    private static void captureStream(java.io.InputStream stream, StringBuilder sb, int maxBytes) {
-        try (var reader = new BufferedReader(new InputStreamReader(stream))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (sb.length() + line.length() + 1 <= maxBytes) {
-                    sb.append(line).append("\n");
-                }
-                if (sb.length() >= maxBytes) {
-                    break;
-                }
+    @Override
+    public Outcome run(Map<String, Object> arguments) throws Exception {
+        String command = (String) arguments.get("command");
+        if (command == null || command.isBlank()) return Outcome.error("validation", "Missing command");
+        var builder = new ProcessBuilder("bash", "--noprofile", "--norc", "-c", command);
+        builder.directory(workingDirectory().toFile());
+        builder.environment().keySet().retainAll(List.of("PATH", "HOME", "USER", "LANG", "LC_ALL",
+                "JAVA_HOME", "TMPDIR", "SHELL", "TERM", "TZ"));
+        var process = builder.start();
+        var out = capture(process.getInputStream());
+        var err = capture(process.getErrorStream());
+        try {
+            process.getOutputStream().close();
+            if (!process.waitFor(timeout().toMillis(), TimeUnit.MILLISECONDS))
+                return Outcome.error("timeout", "Command timed out");
+            var stdout = out.get(2, TimeUnit.SECONDS);
+            var stderr = err.get(2, TimeUnit.SECONDS);
+            int code = process.exitValue();
+            String content = "Exit code: " + code + "\n"
+                    + (stdout.text.isEmpty() ? "" : "stdout:\n" + stdout.text + "\n")
+                    + (stderr.text.isEmpty() ? "" : "stderr:\n" + stderr.text);
+            return new Outcome(content, code == 0 ? null : "exit", code,
+                    stdout.text, stderr.text, stdout.truncated || stderr.truncated);
+        } finally {
+            if (process.isAlive()) {
+                var descendants = process.descendants().toList();
+                for (var child : descendants.reversed()) child.destroyForcibly();
+                process.destroyForcibly();
             }
-        } catch (IOException e) {
-            log.debug("Stream closed or interrupted: {}", e.toString());
+            out.cancel(true);
+            err.cancel(true);
         }
+    }
+
+    private record Capture(String text, boolean truncated) {}
+
+    private static FutureTask<Capture> capture(InputStream stream) {
+        var task = new FutureTask<>(() -> {
+            try (stream) {
+                byte[] bytes = stream.readNBytes(MAX_OUTPUT_BYTES);
+                // Drain the rest so large outputs cannot deadlock the child or induce SIGPIPE.
+                boolean truncated = stream.transferTo(java.io.OutputStream.nullOutputStream()) > 0;
+                return new Capture(new String(bytes, StandardCharsets.UTF_8)
+                        + (truncated ? "\n... (truncated)" : ""), truncated);
+            }
+        });
+        Thread.startVirtualThread(task);
+        return task;
     }
 }

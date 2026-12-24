@@ -2,38 +2,26 @@ package com.claw.tools.builtin;
 
 import com.claw.tools.Tool;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.net.http.HttpTimeoutException;
+import okhttp3.*;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Fetches a URL and returns the text content, stripping HTML tags.
- * <p>
- * Uses the JDK 11+ built-in {@link java.net.http.HttpClient} with a 30-second
- * timeout, follow-redirects, and a static {@code User-Agent} header.
- * Rough HTML stripping is done via regex {@code <[^>]*>} — functional for most
- * pages but not a true HTML parser.
- * </p>
- */
 public class WebFetchTool implements Tool {
-
-    private static final String USER_AGENT = "Claw-Java/1.0";
-    private static final int DEFAULT_MAX_CHARS = 50000;
+    private static final int DEFAULT_MAX_CHARS = 50_000;
+    private static final int BODY_LIMIT = 1024 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
-
-    private final HttpClient httpClient;
-
-    public WebFetchTool() {
-        this.httpClient = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(TIMEOUT)
-                .build();
-    }
+    private final OkHttpClient httpClient = new OkHttpClient.Builder()
+            .callTimeout(TIMEOUT)
+            .followRedirects(false)
+            .dns(host -> {
+                var addresses = Dns.SYSTEM.lookup(host);
+                if (addresses.stream().anyMatch(WebFetchTool::blocked))
+                    throw new UnknownHostException("Access to private/internal addresses denied");
+                return addresses;
+            }).build();
 
     @Override
     public String name() {
@@ -76,71 +64,45 @@ public class WebFetchTool implements Tool {
                 ? n.intValue()
                 : DEFAULT_MAX_CHARS;
 
-        URI uri;
-        try {
-            uri = URI.create(urlStr);
-        } catch (IllegalArgumentException e) {
-            return "Error: Invalid URL: " + urlStr;
+        if (maxChars < 1 || maxChars > DEFAULT_MAX_CHARS)
+            return "Error: maxChars must be between 1 and 50000";
+        HttpUrl url = HttpUrl.parse(urlStr);
+        for (int redirects = 0; redirects <= 5; redirects++) {
+            if (url == null || !url.username().isEmpty() || !url.password().isEmpty())
+                return "Error: Expected an HTTP(S) URL without credentials";
+            if (Thread.interrupted()) throw new InterruptedException();
+            // Check literal IPs as well as the DNS results used to make the connection.
+            if (url.host().contains(":") || url.host().matches("[0-9.]+")) {
+                if (blocked(InetAddress.getByName(url.host()))) return "Error: Private/internal address";
+            }
+            var request = new Request.Builder().url(url).header("User-Agent", "Claw-Java").build();
+            try (var response = httpClient.newCall(request).execute()) {
+                if (response.isRedirect() && response.header("Location") != null) {
+                    var next = url.resolve(response.header("Location"));
+                    if (next == null || (url.isHttps() && !next.isHttps())) return "Error: Invalid redirect";
+                    url = next;
+                    continue;
+                }
+                if (!response.isSuccessful()) return "Error: HTTP " + response.code();
+                var body = response.body();
+                if (body == null) return "Error: Empty response";
+                byte[] bytes = body.byteStream().readNBytes(BODY_LIMIT + 1);
+                String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                if (body.contentType() != null && body.contentType().subtype().contains("html"))
+                    text = text.replaceAll("<[^<>]*>", " ").replace("&nbsp;", " ").replaceAll("\\s+", " ").trim();
+                if (text.isBlank()) return "Error: Empty response";
+                return text.length() > maxChars || bytes.length > BODY_LIMIT
+                        ? text.substring(0, Math.min(text.length(), maxChars)) + "\n... (truncated)" : text;
+            }
         }
-
-        if (isPrivateAddress(uri.getHost())) {
-            return "Error: Access to private/internal addresses is not allowed: " + uri.getHost();
-        }
-
-        if (!"http".equals(uri.getScheme()) && !"https".equals(uri.getScheme())) {
-            return "Error: Only HTTP and HTTPS URLs are supported";
-        }
-
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(uri)
-                .header("User-Agent", USER_AGENT)
-                .timeout(TIMEOUT)
-                .GET()
-                .build();
-
-        HttpResponse<String> response;
-        try {
-            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-        } catch (HttpTimeoutException e) {
-            return "Error: Request timed out after 30 seconds";
-        } catch (Exception e) {
-            return "Error: Failed to fetch URL: " + e.getMessage();
-        }
-
-        int statusCode = response.statusCode();
-        if (statusCode >= 400) {
-            return "Error: HTTP " + statusCode + " when fetching " + urlStr;
-        }
-
-        String body = response.body();
-        if (body == null || body.isBlank()) {
-            return "Error: Empty response body";
-        }
-
-        // Rough HTML tag stripping
-        String text = body.replaceAll("<[^>]*>", " ")
-                          .replaceAll("&nbsp;", " ")
-                          .replaceAll("\\s+", " ")
-                          .trim();
-
-        if (text.length() > maxChars) {
-            text = text.substring(0, maxChars) + "\n... (truncated)";
-        }
-
-        return text;
+        return "Error: Too many redirects";
     }
 
-    /**
-     * Check if a hostname resolves to a private/internal IP address.
-     */
-    private static boolean isPrivateAddress(String host) {
-        try {
-            java.net.InetAddress addr = java.net.InetAddress.getByName(host);
-            return addr.isLoopbackAddress()
-                    || addr.isLinkLocalAddress()
-                    || addr.isSiteLocalAddress();
-        } catch (Exception e) {
-            return true; // block if can't resolve
-        }
+    static boolean blocked(InetAddress address) {
+        byte[] ip = address.getAddress();
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress() || address.isMulticastAddress()) return true;
+        if (ip.length == 16) return (ip[0] & 0xe0) != 0x20; // global unicast only
+        return ip[0] == 0 || (ip[0] & 255) >= 240 || (ip[0] == 100 && (ip[1] & 192) == 64);
     }
 }

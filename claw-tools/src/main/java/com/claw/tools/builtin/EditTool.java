@@ -1,7 +1,5 @@
 package com.claw.tools.builtin;
 
-import com.claw.tools.Tool;
-
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -15,7 +13,9 @@ import java.util.Map;
  * Rejects ambiguous or missing matches to avoid accidental corruption.
  * </p>
  */
-public class EditTool implements Tool {
+public class EditTool extends WorkspaceTool {
+    public EditTool() { this(null); }
+    public EditTool(Path directory) { super(directory); }
 
     @Override
     public String name() {
@@ -58,17 +58,14 @@ public class EditTool implements Tool {
         if (pathStr == null || pathStr.isBlank()) {
             return "Error: path parameter is required";
         }
-        if (oldText == null) {
+        if (oldText == null || oldText.isEmpty()) {
             return "Error: oldText parameter is required";
         }
         if (newText == null) {
             return "Error: newText parameter is required";
         }
 
-        Path path = Path.of(pathStr);
-        if (!path.isAbsolute()) {
-            path = workingDirectory().resolve(path).normalize();
-        }
+        Path path = resolve(pathStr);
         if (!Files.exists(path)) {
             return "Error: File not found: " + pathStr;
         }
@@ -76,6 +73,13 @@ public class EditTool implements Tool {
             return "Error: Not a regular file: " + pathStr;
         }
 
+        synchronized (lock(path)) {
+            if (Files.size(path) > MAX_FILE_BYTES) return "Error: File exceeds 8 MiB";
+            return replace(path, oldText, newText);
+        }
+    }
+
+    private String replace(Path path, String oldText, String newText) throws Exception {
         String content = Files.readString(path);
 
         int index = content.indexOf(oldText);
@@ -84,13 +88,13 @@ public class EditTool implements Tool {
         }
 
         // Check for multiple matches
-        int secondIndex = content.indexOf(oldText, index + oldText.length());
+        int secondIndex = content.indexOf(oldText, index + 1);
         if (secondIndex != -1) {
             return "Error: oldText matches multiple locations";
         }
 
         String replaced = content.substring(0, index) + newText + content.substring(index + oldText.length());
-        Files.writeString(path, replaced);
+        write(path, replaced);
 
         return "File edited: " + path.toAbsolutePath();
     }

@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class DispatchAgentsIntegrationTest {
 
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "claw.live", matches = "true")
     @Test
     void dispatchTwoSubAgentsInParallel() throws Exception {
         ClawContext ctx = ClawContext.createDefault();

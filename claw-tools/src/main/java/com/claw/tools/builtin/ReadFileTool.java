@@ -1,7 +1,5 @@
 package com.claw.tools.builtin;
 
-import com.claw.tools.Tool;
-
 import java.io.BufferedReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,7 +10,10 @@ import java.util.Map;
  * Reads a file and returns its content with line numbers.
  * Supports offset (start line, 1-indexed) and limit (max lines).
  */
-public class ReadFileTool implements Tool {
+public class ReadFileTool extends WorkspaceTool {
+    public ReadFileTool() { this(null); }
+    public ReadFileTool(Path directory) { super(directory); }
+    @Override public boolean readOnly() { return true; }
 
     @Override
     public String name() {
@@ -55,10 +56,7 @@ public class ReadFileTool implements Tool {
             return "Error: path parameter is required";
         }
 
-        Path path = Path.of(pathStr);
-        if (!path.isAbsolute()) {
-            path = workingDirectory().resolve(path).normalize();
-        }
+        Path path = resolve(pathStr);
         if (!Files.exists(path)) {
             return "Error: File not found: " + pathStr;
         }
@@ -66,52 +64,30 @@ public class ReadFileTool implements Tool {
             return "Error: Not a regular file: " + pathStr;
         }
 
-        int offset = getIntArg(arguments, "offset", 1);
-        int limit = getIntArg(arguments, "limit", 500);
-
-        if (offset < 1) offset = 1;
-        if (limit < 1) limit = 1;
-
-        StringBuilder sb = new StringBuilder();
-        int lineCount = 0;
-        int linesRead = 0;
-
+        if (Files.size(path) > MAX_FILE_BYTES) return "Error: File exceeds 8 MiB";
+        int offset = ((Number) arguments.getOrDefault("offset", 1)).intValue();
+        int limit = ((Number) arguments.getOrDefault("limit", 500)).intValue();
+        if (offset < 1 || limit < 1) return "Error: offset and limit must be positive";
+        var out = new StringBuilder();
+        int number = 0;
         try (BufferedReader reader = Files.newBufferedReader(path)) {
             String line;
             while ((line = reader.readLine()) != null) {
-                lineCount++;
-                if (lineCount < offset) continue;
-                if (linesRead >= limit) break;
-                sb.append(lineCount).append("|").append(line).append("\n");
-                linesRead++;
+                if (Thread.interrupted()) throw new InterruptedException();
+                if (++number < offset) continue;
+                if (number - offset >= limit || out.length() >= MAX_CHARS) {
+                    out.append("... (truncated, continue at offset ").append(number).append(")\n");
+                    break;
+                }
+                if (line.indexOf(0) >= 0) return "Error: Binary file";
+                out.append(number).append("|");
+                if (line.length() > MAX_CHARS) out.append(line, 0, MAX_CHARS).append("... (truncated line)");
+                else out.append(line);
+                out.append('\n');
             }
         }
-
-        if (lineCount < offset) {
-            return "Error: offset " + offset + " exceeds file length " + lineCount;
-        }
-
-        if (linesRead >= limit && lineCount > offset + limit - 1) {
-            sb.append("... (truncated, ")
-              .append(lineCount - offset - limit + 1)
-              .append(" more lines)\n");
-        }
-
-        return sb.toString();
-    }
-
-    private int getIntArg(Map<String, Object> args, String key, int defaultValue) {
-        Object val = args.get(key);
-        if (val instanceof Number n) {
-            return n.intValue();
-        }
-        if (val instanceof String s) {
-            try {
-                return Integer.parseInt(s);
-            } catch (NumberFormatException e) {
-                // fall through to default
-            }
-        }
-        return defaultValue;
+        if (number == 0 && offset == 1) return "(empty file)";
+        if (number < offset) return "Error: offset exceeds file length " + number;
+        return out.toString();
     }
 }

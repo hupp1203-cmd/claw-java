@@ -25,6 +25,12 @@ public interface Tool {
      * Execute the tool with the given arguments and return the result as a string.
      */
     String execute(Map<String, Object> arguments) throws Exception;
+    default Outcome run(Map<String, Object> arguments) throws Exception {
+        return Outcome.fromText(execute(arguments));
+    }
+
+    /** Only explicitly safe reads can share a batch. */
+    default boolean readOnly() { return false; }
 
     /**
      * Returns the working directory for this tool's execution.
