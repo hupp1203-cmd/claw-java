@@ -12,6 +12,7 @@ import java.util.concurrent.CancellationException;
 public class ClawRepl {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String HELP = """
+            /usage               Provider-reported tokens since opening this session
             /context             Show session, workspace, input budget and model
             /model [name]        Show or change model, keeping history
             /permissions [mode]  ask | read-only | none | allow-all | reset
@@ -48,7 +49,7 @@ public class ClawRepl {
                     .option(LineReader.Option.HISTORY_IGNORE_DUPS,true)
                     .option(LineReader.Option.HISTORY_IGNORE_SPACE,true)
                     .completer(new StringsCompleter("/help","/tools","/exit","/model","/clear","/compact",
-                            "/changes","/diff","/undo","/context","/permissions","/pin","/unpin","/resume","/debug","/runs","/replay")).build();
+                            "/usage","/changes","/diff","/undo","/context","/permissions","/pin","/unpin","/resume","/debug","/runs","/replay")).build();
             context.permissions().setPrompt(this::approve);
             context.engine().setOnToken(token -> {
                 term.writer().print(safe(token));
@@ -89,6 +90,12 @@ public class ClawRepl {
             case "/help" -> print(HELP);
             case "/tools" -> context.toolRegistry().listAll().forEach(tool ->
                     print("  " + tool.name() + (tool.readOnly() ? " [read]  " : "  ") + tool.description()));
+            case "/usage" -> {
+                var info = context.usageSummary();
+                print("Usage reported for " + info.get("reported") + "/" + info.get("responses")
+                        + " responses since opening this session.");
+                if (!info.get("reported").equals(0)) print(info.get("tokens").toString());
+            }
             case "/context" -> {
                 print("Session " + engine.getSessionId() + "\nWorkspace " + context.config().workingDirectory());
                 print(context.config().provider() + " / " + context.model() + "  ·  " + engine.messageCount()

@@ -43,6 +43,9 @@ abstract class HttpProvider implements Provider {
         if (Thread.interrupted()) throw new InterruptedException();
         var body = RequestCodec.encode(request, anthropic(), stream);
         if (name().equals("deepseek") && anthropic()) body.putObject("thinking").put("type","disabled");
+        if (stream && !anthropic() && (apiUrl().equals("https://api.openai.com/v1/chat/completions")
+                || apiUrl().equals("https://api.deepseek.com/v1/chat/completions")))
+            body.putObject("stream_options").put("include_usage",true);
         var builder = new Request.Builder().url(apiUrl())
                 .post(RequestBody.create(body.toString(), JSON));
         if (anthropic()) builder.header("anthropic-version","2023-06-01");

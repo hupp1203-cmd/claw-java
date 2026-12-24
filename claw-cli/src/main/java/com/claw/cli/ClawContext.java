@@ -27,6 +27,26 @@ public class ClawContext {
     private final PermissionManager permissions;
     private final Consumer<RunTrace.Event> sink;
     private AgentConfig config;
+    private Usage usage = Usage.ZERO;
+    private int reported;
+    private int responses;
+
+    private synchronized void recordUsage(Usage data) {
+        responses++;
+        if (data != null) {
+            reported++;
+            usage = usage.plus(data);
+        }
+    }
+
+    synchronized Map<String,Object> usageSummary() {
+        return Map.of("responses",responses,"reported",reported,"tokens",usage);
+    }
+
+    synchronized void resetUsage() {
+        responses = reported = 0;
+        usage = Usage.ZERO;
+    }
     private final ChangeHistory history;
     public ChangeHistory history() { return history; }
 
@@ -62,7 +82,7 @@ public class ClawContext {
         engine.reconfigure(config, createProviderCallback(config));
     }
 
-    public void clearConversation() { history.clear(); engine.clear(); }
+    public void clearConversation() { history.clear(); resetUsage(); engine.clear(); }
     public void restoreConversation(Conversation conv) { engine.resume(UUID.randomUUID().toString(), conv); }
 
     AgentLoop.ProviderCallback createProviderCallback(AgentConfig cfg) {
@@ -92,6 +112,7 @@ public class ClawContext {
                     response = result.get();
                 }
                 if (response == null) throw ProviderResponse.malformed();
+                recordUsage(response.usage());
                 return switch (response) {
                     case ProviderResponse.TextResponse t -> new LoopResponse.Text(t.content());
                     case ProviderResponse.ToolCallResponse tc -> new LoopResponse.ToolUse(tc.content(),tc.toolCalls());

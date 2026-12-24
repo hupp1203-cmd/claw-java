@@ -18,6 +18,7 @@ final class StreamDecoder {
     private final Consumer<String> tokens;
     private boolean truncated;
     private boolean finished;
+    private Usage usage;
 
     private static final class Part {
         String id = "";
@@ -62,6 +63,8 @@ final class StreamDecoder {
         if (raw.isEmpty()) return false;
         JsonNode event = json(raw);
         if (!event.isObject() || event.has("error") || type.equals("error")) throw malformed();
+        usage = Usage.update(usage,event.path("message").path("usage"));
+        usage = Usage.update(usage,event.path("usage"));
         if (event.has("choices")) {
             var choice = event.path("choices").path(0);
             var delta = choice.path("delta");
@@ -121,6 +124,6 @@ final class StreamDecoder {
             if (args == null) throw malformed();
             calls.add(tool(part.id, part.name, args));
         }
-        return result(text.toString(), calls);
+        return result(text.toString(), calls,usage);
     }
 }

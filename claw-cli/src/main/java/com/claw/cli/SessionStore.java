@@ -113,5 +113,6 @@ final class SessionStore {
                     + ". Restart with the matching --provider.");
         context.engine().resume(saved.id(),saved.conversation());
         context.history().clear();
+        context.resetUsage();
     }
 }

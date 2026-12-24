@@ -67,7 +67,8 @@ class Model(BaseHTTPRequestHandler):
         if data.get("stream"):
             chunk = {"choices": [{"delta": message, "finish_reason": finish}]}
             return self.respond(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", stream=True)
-        self.respond({"choices": [{"message": message, "finish_reason": finish}]})
+        self.respond({"choices": [{"message": message, "finish_reason": finish}],
+                      "usage": {"prompt_tokens": 100, "completion_tokens": 15}})
 
 
 def smoke(server):
@@ -95,6 +96,8 @@ def smoke(server):
         assert first["ok"] and "Hello.java" in first["answer"]
         assert server.requests[-1]["messages"][-2]["content"] == "checking"
         assert len(server.requests[0]["tools"]) == 3
+        assert first["usage"]["tokens"]["inputTokens"] == 200
+        assert first["usage"]["tokens"]["outputTokens"] == 30
         resumed = run("--resume", first["sessionId"][:8], "-p", "retry")
         assert resumed["sessionId"] == first["sessionId"] and server.retried
         assert len(server.requests) == 4

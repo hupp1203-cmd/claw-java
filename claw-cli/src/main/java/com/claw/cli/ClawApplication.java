@@ -207,6 +207,7 @@ public final class ClawApplication {
             result.put("runId",engine.lastRunId());
             result.put("sessionId",engine.getSessionId());
             result.put("estimatedTokens",engine.estimatedTokens());
+            result.put("usage",context.usageSummary());
             out.println(JSON.writeValueAsString(result));
         } else out.println(answer);
         return 0;

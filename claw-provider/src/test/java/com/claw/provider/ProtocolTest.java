@@ -88,6 +88,25 @@ class ProtocolTest {
         assertEquals("preface",result.content());
     }
 
+    @Test void providerReportedUsage() throws Exception {
+        var stream = new Buffer().writeUtf8("""
+                data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":4,"output_tokens":1}}}
+
+                data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"yes"}}
+
+                data: {"type":"message_delta","usage":{"output_tokens":17}}
+
+                data: {"type":"message_stop"}
+
+                """);
+        assertEquals(new Usage(14,17,4,0),new StreamDecoder(null).read(stream).usage());
+        var response = ProviderResponse.parse("""
+                {"choices":[{"message":{"content":"yes"}}],"usage":{"prompt_tokens":10,"completion_tokens":8,
+                  "prompt_tokens_details":{"cached_tokens":6}}}
+                """);
+        assertEquals(new Usage(10,8,6,0),response.usage());
+    }
+
     @Test void httpErrorPolicy() {
         assertFalse(HttpProvider.httpError(401,null).retryable());
         assertFalse(HttpProvider.httpError(400,null).retryable());

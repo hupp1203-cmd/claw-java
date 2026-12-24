@@ -13,8 +13,12 @@ public sealed interface ProviderResponse {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     String content();
-    record TextResponse(String content) implements ProviderResponse {}
-    record ToolCallResponse(String content, List<ToolCall> toolCalls) implements ProviderResponse {
+    Usage usage();
+    record TextResponse(String content, Usage usage) implements ProviderResponse {
+        public TextResponse(String content) { this(content,null); }
+    }
+    record ToolCallResponse(String content, List<ToolCall> toolCalls, Usage usage) implements ProviderResponse {
+        public ToolCallResponse(String content, List<ToolCall> toolCalls) { this(content,toolCalls,null); }
         public ToolCallResponse(List<ToolCall> calls) { this("", calls); }
         public ToolCallResponse { toolCalls = List.copyOf(toolCalls); }
     }
@@ -40,10 +44,10 @@ public sealed interface ProviderResponse {
         }
     }
 
-    static ProviderResponse result(String text, List<ToolCall> calls) throws ProviderFailure {
-        if (!calls.isEmpty()) return new ToolCallResponse(text, calls);
+    static ProviderResponse result(String text, List<ToolCall> calls, Usage usage) throws ProviderFailure {
+        if (!calls.isEmpty()) return new ToolCallResponse(text, calls,usage);
         if (text.isEmpty()) throw malformed();
-        return new TextResponse(text);
+        return new TextResponse(text,usage);
     }
 
     static ProviderResponse parse(String raw) throws ProviderFailure {
@@ -70,6 +74,6 @@ public sealed interface ProviderResponse {
             }
             if ("length".equals(choice.path("finish_reason").asText()) && !calls.isEmpty()) throw malformed();
         }
-        return result(text.toString(), calls);
+        return result(text.toString(), calls,Usage.update(null,root.path("usage")));
     }
 }
