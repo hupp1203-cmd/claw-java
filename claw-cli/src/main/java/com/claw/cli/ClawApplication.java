@@ -34,6 +34,7 @@ public final class ClawApplication {
                                        defaults: interactive ask, batch read-only
               --mcp-config FILE       launch trusted local stdio MCP servers
               --allow edit,write_file  add named tools to read-only mode
+              --fork                   branch a resumed session without overwriting it
               --resume ID              restore matching session (prefix or last)
               --max-rounds N           tool rounds (default 25)
               --timeout SECONDS        batch deadline, including tools and retries
@@ -74,7 +75,7 @@ public final class ClawApplication {
             throws IOException, InterruptedException, java.util.concurrent.TimeoutException {
         String image = null;
         String workdir = null, prompt = null, provider = null, model = null, resume = null, permission = null;
-        boolean save = true, trace = true, verbose = false, json = false, markdown = false;
+        boolean fork = false, save = true, trace = true, verbose = false, json = false, markdown = false;
         var grants = new TreeSet<String>();
         Path eval = null, mcp = null;
         String command = "chat", replayId = "last";
@@ -105,6 +106,7 @@ public final class ClawApplication {
                 case "--provider" -> provider = value(options,option);
                 case "--model" -> model = value(options,option);
                 case "--demo" -> provider = "demo";
+                case "--fork" -> fork = true;
                 case "--resume" -> resume = value(options,option);
                 case "--mcp-config" -> mcp = Path.of(value(options,option));
                 case "--allow" -> grants.addAll(List.of(value(options,option).split(",",-1)));
@@ -201,6 +203,7 @@ public final class ClawApplication {
                 : parseLevel(permission);
         if (!interactive && level == PermissionLevel.ASK)
             throw new IllegalArgumentException("ask needs an interactive terminal");
+        if (fork && resume == null) throw new IllegalArgumentException("--fork requires --resume ID");
         var saved = resume == null ? null : SessionStore.load(resume);
         if (saved != null) {
             if (provider == null) provider = saved.provider();
@@ -212,6 +215,7 @@ public final class ClawApplication {
         var context = ClawContext.create(provider,model,directory,rounds,level,sink);
         context.engine().setInputBudget(budget);
         if (saved != null) SessionStore.restore(context,saved);
+        if (fork) context.fork();
         if (image != null && !Set.of("anthropic","openai").contains(context.config().provider()))
             throw new IllegalArgumentException("Image input requires a vision-capable OpenAI or Anthropic model");
         try (var servers = new com.claw.tools.mcp.McpServers()) {

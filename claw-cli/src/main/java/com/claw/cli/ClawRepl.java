@@ -28,6 +28,7 @@ public class ClawRepl {
             /resume [id|last]    List or restore sessions
             /runs                List recent runs and tool errors
             /debug [id|last]     Inspect a run without executing anything
+            /fork                Continue in a new session, preserving the original
             /clear               Begin a new session
             /help                Show commands
             /exit, /quit         Exit (Ctrl-C cancels the current run)
@@ -50,7 +51,7 @@ public class ClawRepl {
                     .variable(LineReader.HISTORY_SIZE,200)
                     .option(LineReader.Option.HISTORY_IGNORE_DUPS,true)
                     .option(LineReader.Option.HISTORY_IGNORE_SPACE,true)
-                    .completer(new StringsCompleter("/help","/tools","/exit","/model","/clear","/compact",
+                    .completer(new StringsCompleter("/help","/tools","/exit","/model","/fork","/clear","/compact",
                             "/usage","/tasks","/changes","/diff","/undo","/context","/permissions","/pin","/unpin","/resume","/debug","/runs","/replay")).build();
             context.permissions().setPrompt(this::approve);
             context.setDisplay(event -> {
@@ -126,6 +127,11 @@ public class ClawRepl {
                 else if (!arg.isBlank()) pm.setLevel(ClawApplication.parseLevel(arg));
                 print("Permissions: " + pm.getLevel() + "  " + pm.rules()
                         + "  grants=" + pm.grants() + "  scoped=" + pm.scopedGrants());
+            }
+            case "/fork" -> {
+                context.fork();
+                persist();
+                print("Branched session " + engine.getSessionId());
             }
             case "/clear" -> {
                 context.clearConversation();

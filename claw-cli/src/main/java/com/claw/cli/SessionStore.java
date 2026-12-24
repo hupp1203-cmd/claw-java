@@ -3,6 +3,8 @@ package com.claw.cli;
 import com.claw.core.ContextBuilder;
 import com.claw.core.model.*;
 import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.core.JsonToken;
+import java.nio.channels.FileChannel;
 import java.io.*;
 import java.nio.file.*;
 import java.time.Instant;
@@ -20,9 +22,10 @@ final class SessionStore {
     record SessionInfo(String id, String model, String time, int messageCount) {
         String shortId() { return id.substring(0, Math.min(8,id.length())); }
     }
-    record Saved(String id, String provider, String model, String workspace, Conversation conversation) {}
+    record Saved(String id, String provider, String model, String workspace, String revision, Conversation conversation) {}
 
-    static void save(String id, String model, String provider, Path workspace, Conversation conversation) throws IOException {
+    private static void write(String id, String model, String provider, Path workspace, String revision,
+                              Conversation conversation) throws IOException {
         if (conversation.messageCount() == 0 && conversation.pins().isEmpty()
                 && conversation.tasks().items().isEmpty() && !Files.exists(DIRECTORY.resolve(id + ".json"))) return;
         if (!UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException("Invalid session ID");
@@ -30,6 +33,8 @@ final class SessionStore {
         Files.createDirectories(DIRECTORY);
         var record = new LinkedHashMap<String,Object>();
         record.put("sessionId",id);
+        record.put("revision",revision);
+        record.put("messageCount",conversation.messageCount());
         record.put("model",model);
         record.put("provider",provider);
         record.put("savedAt",Instant.now().toString());
@@ -52,9 +57,59 @@ final class SessionStore {
         }
     }
 
-    static void save(ClawContext context) throws IOException {
-        save(context.engine().getSessionId(),context.model(),context.config().provider(),
-                context.config().workingDirectory(),context.engine().getConversation());
+    /** Serialize check-and-replace across processes. A stale session automatically forks. */
+    static synchronized void save(ClawContext context) throws IOException {
+        Files.createDirectories(DIRECTORY);
+        try (var channel = FileChannel.open(DIRECTORY.resolve(".save.lock"),StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
+             var lock = channel.lock()) {
+            String id = context.engine().getSessionId();
+            if (!UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException("Invalid session ID");
+            Path existing = DIRECTORY.resolve(id + ".json");
+            if (Files.isSymbolicLink(existing)) throw new IOException("Session cannot be a symbolic link");
+            if (Files.exists(existing) && !Objects.equals(context.revision(),metadata(existing).path("revision").asText(null))) {
+                context.fork();
+                id = context.engine().getSessionId();
+                org.slf4j.LoggerFactory.getLogger(SessionStore.class)
+                        .warn("Session changed elsewhere. Saving this branch as {}",id);
+            }
+            String revision = UUID.randomUUID().toString();
+            write(id,context.model(),context.config().provider(),context.config().workingDirectory(),revision,
+                    context.engine().getConversation());
+            context.setRevision(revision);
+        }
+    }
+
+    /** New snapshots put the summary first, so listing does not deserialize prompts or base64 images. */
+    private static JsonNode metadata(Path file) throws IOException {
+        var fields = JSON.createObjectNode();
+        try (var parser = JSON.createParser(file.toFile())) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) throw new IOException("Invalid snapshot");
+            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                String key = parser.currentName();
+                parser.nextToken();
+                switch (key) {
+                    case "sessionId","savedAt","revision","model" -> fields.put(key,parser.getValueAsString());
+                    case "messageCount" -> fields.put(key,parser.getIntValue());
+                    case "messages" -> {
+                        if (!fields.has("messageCount")) {
+                            int count = 0;
+                            if (parser.currentToken() != JsonToken.START_ARRAY) throw new IOException("Invalid messages");
+                            while (parser.nextToken() != JsonToken.END_ARRAY) {
+                                if (parser.currentToken() == null) throw new EOFException();
+                                parser.skipChildren();
+                                count++;
+                            }
+                            fields.put("messageCount",count);
+                        }
+                    }
+                }
+                if (fields.has("sessionId") && fields.has("savedAt") && fields.has("model")
+                        && fields.has("messageCount")) return fields;
+                parser.skipChildren();
+            }
+        }
+        return fields;
     }
 
     static List<Path> files(Path directory, String extension) throws IOException {
@@ -67,6 +122,11 @@ final class SessionStore {
     }
 
     static Path resolve(Path directory, String id, String extension) throws IOException {
+        if (id.matches("[0-9a-f-]{36}")) {
+            Path path = directory.resolve(id + "." + extension);
+            if (Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)) return path;
+            throw new IllegalArgumentException("No matching ID: " + id);
+        }
         var files = files(directory,extension);
         if (id.equals("last") && !files.isEmpty()) return files.getFirst();
         if (!id.matches("[0-9a-f-]{1,36}")) throw new IllegalArgumentException("Invalid or missing ID");
@@ -80,11 +140,11 @@ final class SessionStore {
         var result = new ArrayList<SessionInfo>();
         for (Path file : files(DIRECTORY,"json")) {
             try {
-                var data = JSON.readTree(file.toFile());
+                var data = metadata(file);
                 String id = data.path("sessionId").asText();
                 if (!file.getFileName().toString().equals(id + ".json")) continue;
                 var time = TIME.format(Instant.parse(data.path("savedAt").asText()));
-                result.add(new SessionInfo(id,data.path("model").asText("?"),time,data.path("messages").size()));
+                result.add(new SessionInfo(id,data.path("model").asText("?"),time,data.path("messageCount").asInt()));
             } catch (IOException | RuntimeException ignored) {
                 // A single corrupt snapshot must not hide the rest.
             }
@@ -107,7 +167,7 @@ final class SessionStore {
             if (data.has("tasks"))
                 conversation.tasks().replace(List.of(JSON.treeToValue(data.get("tasks"),TaskBoard.Item[].class)));
             return new Saved(id,data.path("provider").asText(),data.path("model").asText(),
-                    data.path("workspace").asText(null),conversation);
+                    data.path("workspace").asText(null),data.path("revision").asText(null),conversation);
         } catch (IOException | RuntimeException e) {
             throw new IOException("Invalid session: " + file.getFileName(),e);
         }
@@ -121,7 +181,6 @@ final class SessionStore {
                 .equals(Path.of(saved.workspace())))
             throw new IllegalArgumentException("Session workspace differs. Use -d " + saved.workspace());
         context.engine().resume(saved.id(),saved.conversation());
-        context.history().clear();
-        context.resetUsage();
+        context.resetSession(saved.revision());
     }
 }

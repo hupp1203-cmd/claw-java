@@ -6,7 +6,8 @@ import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Thread, Barrier
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,6 +30,8 @@ class Model(BaseHTTPRequestHandler):
         last = data["messages"][-1]
         prompt = last["content"]
         self.server.requests.append(data)
+        if prompt in ("parallel A","parallel B"):
+            self.server.barrier.wait(timeout=15)
         if prompt == "auth":
             return self.respond({"error": "do-not-leak-this-response"}, 401)
         if prompt == "retry" and not self.server.retried:
@@ -127,9 +130,20 @@ def smoke(server):
         else:
             raise AssertionError("Bash still alive after deadline")
         assert not (work / "late.txt").exists()
+        server.barrier = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(run, "--resume", first["sessionId"], "-p", "parallel " + name)
+                       for name in ("A","B")]
+            ids = [future.result()["sessionId"] for future in futures]
+        assert len(set(ids)) == 2 and first["sessionId"] in ids
+        for name, sid in zip(("A","B"),ids):
+            snapshot = json.loads((home / ".claw-java/sessions" / (sid+".json")).read_text())
+            assert snapshot["messages"][-2]["content"] == "parallel " + name
+        fork = run("--resume",first["sessionId"],"--fork","-p","new topic")
+        assert fork["sessionId"] not in ids
         events = (home / ".claw-java/runs" / (resumed["runId"] + ".jsonl")).read_text()
         assert "RetryScheduled" in events and "fake-only" not in events
-        print("PASS: stdin, JSON, space in workdir, tools, permissions, session, 429, 401, Anthropic, MCP, timeout")
+        print("PASS: stdin, JSON, space in workdir, tools, permissions, session, 429, 401, Anthropic, MCP, timeout, session conflict")
 
 
 if __name__ == "__main__":

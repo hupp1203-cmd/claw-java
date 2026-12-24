@@ -29,6 +29,9 @@ public class ClawContext {
     private volatile Consumer<RunTrace.Event> display = event -> {};
     void setDisplay(Consumer<RunTrace.Event> display) { this.display = display; }
     private AgentConfig config;
+    private String revision;
+    String revision() { return revision; }
+    void setRevision(String revision) { this.revision = revision; }
     private Usage usage = Usage.ZERO;
     private int reported;
     private int responses;
@@ -84,8 +87,25 @@ public class ClawContext {
         engine.reconfigure(config, createProviderCallback(config));
     }
 
-    public void clearConversation() { history.clear(); resetUsage(); engine.clear(); }
-    public void restoreConversation(Conversation conv) { engine.resume(UUID.randomUUID().toString(), conv); }
+    public void clearConversation() {
+        engine.clear();
+        resetSession(null);
+    }
+
+    public void fork() {
+        engine.forkSession();
+        resetSession(null);
+    }
+
+    void resetSession(String revision) {
+        history.clear();
+        resetUsage();
+        this.revision = revision;
+    }
+    public void restoreConversation(Conversation conv) {
+        engine.resume(UUID.randomUUID().toString(), conv);
+        resetSession(null);
+    }
 
     AgentLoop.ProviderCallback createProviderCallback(AgentConfig cfg) {
         return callback(cfg, false);

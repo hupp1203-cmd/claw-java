@@ -77,6 +77,7 @@ public class QueryEngine {
         permissions.reset();
     }
 
+    public void forkSession() { resume(UUID.randomUUID().toString(),conversation); }
     public void clear() { resume(UUID.randomUUID().toString(), new Conversation()); }
     public String getSessionId() { return sessionId; }
     public String lastRunId() { return loop.lastRunId(); }
