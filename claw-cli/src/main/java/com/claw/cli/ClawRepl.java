@@ -23,6 +23,7 @@ public class ClawRepl {
             /undo                Undo the last file tool change if still safe
             /compact             Summarize older turns, keeping first request and latest turn
             /resume [id|last]    List or restore sessions
+            /runs                List recent runs and tool errors
             /debug [id|last]     Inspect a run without executing anything
             /clear               Begin a new session
             /help                Show commands
@@ -47,14 +48,15 @@ public class ClawRepl {
                     .option(LineReader.Option.HISTORY_IGNORE_DUPS,true)
                     .option(LineReader.Option.HISTORY_IGNORE_SPACE,true)
                     .completer(new StringsCompleter("/help","/tools","/exit","/model","/clear","/compact",
-                            "/changes","/diff","/undo","/context","/permissions","/pin","/unpin","/resume","/debug")).build();
+                            "/changes","/diff","/undo","/context","/permissions","/pin","/unpin","/resume","/debug","/runs","/replay")).build();
             context.permissions().setPrompt(this::approve);
             context.engine().setOnToken(token -> {
                 term.writer().print(safe(token));
                 term.flush();
             });
             print("🦞 Claw-Java  ·  " + context.config().provider() + "  ·  " + context.model()
-                    + "  ·  " + context.permissions().getLevel());
+                    + "  ·  " + context.permissions().getLevel()
+                    + (context.permissions().grants().isEmpty() ? "" : " + " + context.permissions().grants()));
             print(context.config().workingDirectory() + "\n/help for commands  ·  Ctrl-C to cancel");
             while (true) {
                 try {
@@ -104,7 +106,8 @@ public class ClawRepl {
                 var pm = context.permissions();
                 if (arg.equals("reset")) pm.reset();
                 else if (!arg.isBlank()) pm.setLevel(ClawApplication.parseLevel(arg));
-                print("Permissions: " + pm.getLevel() + "  " + pm.rules());
+                print("Permissions: " + pm.getLevel() + "  " + pm.rules()
+                        + "  grants=" + pm.grants() + "  scoped=" + pm.scopedGrants());
             }
             case "/clear" -> {
                 context.clearConversation();
@@ -151,7 +154,12 @@ public class ClawRepl {
                     print("Restored " + saved.id() + "  ·  " + engine.messageCount() + " messages");
                 }
             }
-            case "/debug" -> {
+            case "/runs" -> {
+                var recent = RunReport.recent();
+                if (recent.isEmpty()) print("No recorded runs.");
+                for (var entry : recent) print(entry.line());
+            }
+            case "/debug","/replay" -> {
                 String id = (arg.isBlank() || arg.equals("last")) ? engine.lastRunId() : arg;
                 print(RunReport.render(id == null ? "last" : id,1,false));
             }
@@ -161,7 +169,12 @@ public class ClawRepl {
 
     private Decision approve(com.claw.core.model.ToolCall call) {
         print("\nTool request: " + call.name() + " " + JSON.valueToTree(call.arguments()));
-        if (call.name().equals("bash")) print("Bash can access files outside the workspace.");
+        switch (call.name()) {
+            case "bash" -> print("Bash can access files outside the workspace. Always = this exact command.");
+            case "edit","write_file" -> print("Always = this tool on this path.");
+            case "web_fetch" -> print("Always = this URL, including its redirects.");
+            default -> print("Always = this tool for the rest of the session.");
+        }
         try {
             return switch (reader.readLine("Allow? [y/N/always/never] ").trim().toLowerCase(Locale.ROOT)) {
                 case "y","yes" -> Decision.YES;

@@ -143,7 +143,7 @@ public class AgentLoop {
                         || error.retryAfterMillis() > 30_000) throw error;
                 long delay = Math.max(error.retryAfterMillis(),
                         (250L << (attempt - 1)) + ThreadLocalRandom.current().nextLong(100));
-                trace.emit("RetryScheduled", round, "delayMs=" + delay);
+                trace.emit("RetryScheduled", round, "delayMs=" + delay + " reason=" + error.kind() + " attempt=" + (attempt+1));
                 Thread.sleep(delay);
             }
         }
@@ -175,12 +175,15 @@ public class AgentLoop {
                 for (int i = start; i < end; i++) {
                     checkCancelled();
                     var call = calls.get(i);
-                    String label = "index=" + i + " tool=" + executor.label(call);
-                    trace.emit("PermissionRequested", round, label);
+                    int index = i;
+                    String tool = executor.label(call);
+                    String label = "index=" + index + " tool=" + tool;
+                    trace.emit("PermissionRequested", round, label,index,tool,null);
                     boolean approved = permissions.approve(call, executor.readOnly(call));
-                    trace.emit("PermissionResolved", round, label + (approved ? " allowed" : " denied"));
+                    String decision = approved ? "allowed" : "denied";
+                    trace.emit("PermissionResolved", round, label + " " + decision,index,tool,decision);
                     batch.add(new FutureTask<>(() -> approved
-                            ? execute(executor, call, trace, round, label)
+                            ? execute(executor, call, trace, round, index, tool)
                             : ToolResult.error(call.id(), "Permission denied: " + call.name())));
                 }
                 try {
@@ -192,7 +195,9 @@ public class AgentLoop {
                         var result = task.get();
                         conversation.addMessage(Message.tool(result.toolCallId(),
                                 (result.isError() ? "[ERROR] " : "") + result.content()));
-                        trace.emit("ToolResultAppended", round, "index=" + appended++);
+                        trace.emit("ToolResultAppended", round, "index=" + appended, appended,
+                                executor.label(calls.get(appended)), result.isError() ? "error" : "ok");
+                        appended++;
                     }
                 } catch (ExecutionException e) {
                     if (e.getCause() instanceof InterruptedException) throw new InterruptedException();
@@ -212,10 +217,11 @@ public class AgentLoop {
     }
 
     private ToolResult execute(ToolExecutor executor, ToolCall call, RunTrace trace, int round,
-                               String label) throws InterruptedException {
+                               int index, String tool) throws InterruptedException {
+        String label = "index=" + index + " tool=" + tool;
         checkCancelled();
         long start = System.nanoTime();
-        trace.emit("ToolCallStarted", round, label);
+        trace.emit("ToolCallStarted", round, label,index,tool,null);
         ToolResult result;
         try {
             result = executor.execute(call, trace.id());
@@ -225,9 +231,10 @@ public class AgentLoop {
         } catch (Exception e) {
             result = ToolResult.error(call.id(), "Tool execution failed: " + e.getMessage());
         }
-        trace.emit("ToolCallFinished", round, label + " status=" + (result.isError() ? result.errorType() : "ok")
+        String status = result.isError() ? result.errorType() : "ok";
+        trace.emit("ToolCallFinished", round, label + " status=" + status
                 + " ms=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-                + " truncated=" + result.truncated() + (result.exitCode() == null ? "" : " exit=" + result.exitCode()));
+                + " truncated=" + result.truncated() + (result.exitCode() == null ? "" : " exit=" + result.exitCode()),index,tool,status);
         return result;
     }
 

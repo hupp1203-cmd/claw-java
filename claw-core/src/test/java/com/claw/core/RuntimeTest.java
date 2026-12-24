@@ -45,6 +45,23 @@ class RuntimeTest {
         assertFalse(pm.shouldAsk(call.name()));
     }
 
+    @Test void approvalScopesAndReadOnlyGrants() {
+        var pm = new PermissionManager();
+        var command = new ToolCall("one","bash",Map.of("command","pwd"));
+        pm.setPrompt(tc -> PermissionManager.Decision.ALWAYS);
+        assertTrue(pm.approve(command));
+        pm.setPrompt(tc -> PermissionManager.Decision.NO);
+        assertTrue(pm.approve(command));
+        assertFalse(pm.approve(new ToolCall("two","bash",Map.of("command","ls"))));
+        pm.setLevel(PermissionLevel.READ_ONLY);
+        pm.grant(Set.of("edit"));
+        assertTrue(pm.approve(call,true));
+        assertTrue(pm.approve(new ToolCall("three","edit",Map.of())));
+        assertFalse(pm.approve(command));
+        pm.setLevel(PermissionLevel.NONE);
+        assertFalse(pm.approve(call,true));
+    }
+
     @Test void retry429() {
         AtomicInteger attempts = new AtomicInteger();
         var loop = new AgentLoop(config,new PermissionManager(),events::add,null);

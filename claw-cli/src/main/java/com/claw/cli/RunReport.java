@@ -12,11 +12,55 @@ final class RunReport {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> TERMINAL = Set.of("RunFinished","RunFailed","RunCancelled");
 
+    record Summary(String id, String parentId, String state, long durationMs, int requests,
+                   int retries, int tools, int denied, int errors) {
+        String line() {
+            return "%s  %-13s %6dms  requests=%d  retries=%d  tools=%d  denied=%d  errors=%d%s"
+                    .formatted(id,state,durationMs,requests,retries,tools,denied,errors,
+                            parentId == null ? "" : "  parent=" + parentId);
+        }
+    }
+
+    static List<Summary> recent() throws IOException {
+        var result = new ArrayList<Summary>();
+        for (var file : SessionStore.files(DIRECTORY,"jsonl").stream().limit(30).toList()) {
+            try (var lines = Files.newBufferedReader(file)) {
+                String state = "incomplete", parent = null;
+                long elapsed = 0;
+                int requests = 0, retries = 0, tools = 0, denied = 0, errors = 0;
+                String line;
+                while ((line = lines.readLine()) != null) {
+                    Event event = JSON.readValue(line,Event.class);
+                    elapsed = event.elapsedMs();
+                    parent = event.parentId();
+                    if (TERMINAL.contains(event.event())) state = event.event();
+                    switch (event.event()) {
+                        case "ProviderRequestStarted" -> requests++;
+                        case "RetryScheduled" -> retries++;
+                        case "ToolCallFinished" -> {
+                            tools++;
+                            if (event.status() != null && !event.status().equals("ok")) errors++;
+                        }
+                        case "PermissionResolved" -> { if ("denied".equals(event.status())) denied++; }
+                    }
+                }
+                result.add(new Summary(file.getFileName().toString().substring(0,36),parent,state,elapsed,
+                        requests,retries,tools,denied,errors));
+            } catch (IOException | RuntimeException ignored) {
+                // A partial line at the end of an active run should not prevent listing completed runs.
+            }
+        }
+        return result;
+    }
+
     static String render(String id, int from, boolean markdown) throws IOException {
         Path path = SessionStore.resolve(DIRECTORY,id,"jsonl");
         var out = new StringBuilder();
         int sequence = 0, terminal = 0, started = 0, completed = 0, requested = 0, approved = 0, appended = 0;
         String state = "incomplete";
+        var permissions = new HashMap<String,String>();
+        var running = new HashSet<String>();
+        var results = new HashSet<String>();
         try (var lines = Files.newBufferedReader(path)) {
             String line;
             while ((line = lines.readLine()) != null) {
@@ -38,6 +82,18 @@ final class RunReport {
                     case "PermissionRequested" -> requested++;
                     case "PermissionResolved" -> approved++;
                     case "ToolResultAppended" -> appended++;
+                }
+                if (event.toolIndex() != null) {
+                    String key = event.round() + "/" + event.toolIndex();
+                    boolean valid = switch (event.event()) {
+                        case "PermissionResolved" -> permissions.putIfAbsent(key,event.status()) == null;
+                        case "ToolCallStarted" -> "allowed".equals(permissions.get(key)) && running.add(key);
+                        case "ToolCallFinished" -> running.remove(key);
+                        case "ToolResultAppended" -> permissions.containsKey(key) && !running.contains(key)
+                                && results.add(key);
+                        default -> true;
+                    };
+                    if (!valid) out.append("Warning: unexpected tool event at step ").append(sequence).append('\n');
                 }
                 if (TERMINAL.contains(event.event())) {
                     terminal++;

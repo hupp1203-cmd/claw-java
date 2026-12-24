@@ -104,14 +104,14 @@ final class EvalRunner {
         if (!Objects.equals(expected.answer(),answer)) problems.add("Unexpected answer");
         List<String> executed = events.stream().filter(e -> e.event().equals("ToolCallStarted"))
                 .sorted(Comparator.comparingInt(RunTrace.Event::round)
-                        .thenComparingInt(e -> Integer.parseInt(e.detail().split(" ")[0].substring(6))))
-                .map(e -> e.detail().split("tool=",2)[1]).toList();
+                        .thenComparingInt(RunTrace.Event::toolIndex))
+                .map(RunTrace.Event::tool).toList();
         if (!executed.equals(expected.tools())) problems.add("Unexpected tools: " + executed);
         int retries = 0, denied = 0, errors = 0;
         for (var event : events) {
             if (event.event().equals("RetryScheduled")) retries++;
-            if (event.event().equals("PermissionResolved") && event.detail().endsWith(" denied")) denied++;
-            if (event.event().equals("ToolCallFinished") && !event.detail().contains("status=ok ")) errors++;
+            if (event.event().equals("PermissionResolved") && "denied".equals(event.status())) denied++;
+            if (event.event().equals("ToolCallFinished") && !"ok".equals(event.status())) errors++;
         }
         if (expected.retries() != retries) problems.add("Unexpected retry count");
         if (expected.denied() != denied) problems.add("Unexpected denial count");

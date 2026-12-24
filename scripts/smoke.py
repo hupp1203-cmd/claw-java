@@ -103,7 +103,8 @@ def smoke(server):
         assert not failure["ok"] and "401" in failure["error"] and len(server.requests) == count + 1
         assert "Hello.java" in run("-p", "scan", provider="anthropic")["answer"]
         assert "denied" in run("-p", "write")["answer"] and not (work / "test.txt").exists()
-        run("-p", "write", "--permission", "allow-all")
+        run("-p", "write", "--allow", "write_file")
+        assert {t["function"]["name"] for t in server.requests[-1]["tools"]} == {"read_file","find","grep","write_file"}
         assert (work / "test.txt").read_text() == "test"
         events = (home / ".claw-java/runs" / (resumed["runId"] + ".jsonl")).read_text()
         assert "RetryScheduled" in events and "fake-only" not in events

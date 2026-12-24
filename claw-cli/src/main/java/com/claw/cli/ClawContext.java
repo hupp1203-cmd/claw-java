@@ -79,7 +79,8 @@ public class ClawContext {
                     throws Exception {
                 boolean readOnly = child || permissions.getLevel() == PermissionLevel.READ_ONLY;
                 var definitions = registry.listAll().stream()
-                        .filter(t -> enableTools && (!readOnly || t.readOnly()))
+                        .filter(t -> enableTools && (!readOnly || t.readOnly()
+                                || (!child && permissions.grants().contains(t.name()))))
                         .map(t -> new ProviderRequest.ToolDef(t.name(), t.description(), t.parametersSchema()))
                         .toList();
                 var request = new ProviderRequest(cfg.model(), messages, cfg.maxTokens(), 0.7, definitions);

@@ -20,7 +20,7 @@ public final class ClawApplication {
                    claw -p "question" [--json]           single request
                    cat prompt.txt | claw [--json]        read stdin
                    claw eval <file|dir> [--json]        run offline behavior tests
-                   claw doctor | sessions                inspect local setup
+                   claw doctor | sessions | runs         inspect local setup and history
                    claw replay <id|last> [--markdown] [--from-step N] [--dry-run]
 
               -d, --workdir DIR        workspace root (paths with spaces supported)
@@ -30,6 +30,7 @@ public final class ClawApplication {
               --model NAME             override configured model
               --permission MODE        ask, read-only, none, allow-all
                                        defaults: interactive ask, batch read-only
+              --allow edit,write_file  add named tools to read-only mode
               --resume ID              restore matching session (prefix or last)
               --max-rounds N           tool rounds (default 25)
               --budget N               estimated input tokens (default 64000)
@@ -62,6 +63,7 @@ public final class ClawApplication {
             throws IOException {
         String workdir = null, prompt = null, provider = null, model = null, resume = null, permission = null;
         boolean save = true, trace = true, verbose = false, json = false, markdown = false;
+        var grants = new TreeSet<String>();
         Path eval = null;
         String command = "chat", replayId = "last";
         int rounds = AgentConfig.DEFAULT_MAX_TOOL_ROUNDS, budget = ContextBuilder.DEFAULT_INPUT_BUDGET, from = 1;
@@ -82,6 +84,7 @@ public final class ClawApplication {
                 case "--model" -> model = value(options,option);
                 case "--demo" -> provider = "demo";
                 case "--resume" -> resume = value(options,option);
+                case "--allow" -> grants.addAll(List.of(value(options,option).split(",",-1)));
                 case "--permission" -> permission = value(options,option);
                 case "--max-rounds" -> rounds = positive(options,option,1000);
                 case "--budget" -> budget = positive(options,option,10_000_000);
@@ -97,7 +100,7 @@ public final class ClawApplication {
                     command = option;
                     eval = Path.of(value(options,option));
                 }
-                case "doctor","sessions" -> command = option;
+                case "doctor","sessions","runs" -> command = option;
                 case "replay" -> {
                     command = option;
                     if (!options.isEmpty() && !options.getFirst().startsWith("-")) replayId = options.removeFirst();
@@ -128,6 +131,12 @@ public final class ClawApplication {
             var report = RunReport.render(replayId,from,markdown);
             if (json) out.println(JSON.writeValueAsString(Map.of("report",report)));
             else out.print(report);
+            return 0;
+        }
+        if (command.equals("runs")) {
+            var recent = RunReport.recent();
+            if (json) out.println(JSON.writeValueAsString(recent));
+            else for (var run : recent) out.println(run.line());
             return 0;
         }
         if (command.equals("sessions")) {
@@ -161,6 +170,7 @@ public final class ClawApplication {
             prompt = new String(bytes,StandardCharsets.UTF_8);
         }
         if (!interactive && prompt.isBlank()) throw new IllegalArgumentException("Empty prompt. See --help.");
+        if (!grants.isEmpty() && permission == null) permission = "read-only";
         var level = permission == null ? (interactive ? PermissionLevel.ASK : PermissionLevel.READ_ONLY)
                 : parseLevel(permission);
         if (!interactive && level == PermissionLevel.ASK)
@@ -176,6 +186,11 @@ public final class ClawApplication {
         var context = ClawContext.create(provider,model,directory,rounds,level,sink);
         context.engine().setInputBudget(budget);
         if (saved != null) SessionStore.restore(context,saved);
+        if (!grants.isEmpty()) {
+            for (String tool : grants)
+                if (context.toolRegistry().get(tool) == null) throw new IllegalArgumentException("Unknown tool: " + tool);
+            context.permissions().grant(grants);
+        }
         if (interactive) {
             new ClawRepl(context,save).start();
             return 0;
