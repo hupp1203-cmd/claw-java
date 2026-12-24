@@ -1,11 +1,12 @@
 package com.claw.cli;
 
 import com.claw.core.QueryEngine;
+import com.claw.core.model.Message;
 import java.util.concurrent.*;
 
 /** A deadline for the whole agent turn, including backoff, model requests and tool waits. */
 final class BatchRun {
-    static String chat(QueryEngine engine, String prompt, int seconds)
+    static String chat(QueryEngine engine, Message prompt, int seconds)
             throws InterruptedException, TimeoutException {
         var job = new FutureTask<>(() -> engine.chat(prompt));
         Thread worker = Thread.ofPlatform().name("claw-batch").unstarted(job);

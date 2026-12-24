@@ -107,6 +107,17 @@ class ProtocolTest {
         assertEquals(new Usage(10,8,6,0),response.usage());
     }
 
+    @Test void wireFormatsForScreenshots() throws Exception {
+        var source = new Message.ImageBlock.ImageSource("image/png","placeholder");
+        var message = new Message(Message.Role.USER,List.of(new Message.TextBlock("inspect"),new Message.ImageBlock(source)));
+        var request = new ProviderRequest("vision",List.of(message),300,0,List.of());
+        assertEquals("data:image/png;base64,placeholder",RequestCodec.encode(request,false,false)
+                .at("/messages/0/content/1/image_url/url").asText());
+        var anthropic = RequestCodec.encode(request,true,false);
+        assertEquals("base64",anthropic.at("/messages/0/content/1/source/type").asText());
+        assertEquals("inspect",anthropic.at("/messages/0/content/0/text").asText());
+    }
+
     @Test void httpErrorPolicy() {
         assertFalse(HttpProvider.httpError(401,null).retryable());
         assertFalse(HttpProvider.httpError(400,null).retryable());

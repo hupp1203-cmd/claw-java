@@ -101,6 +101,8 @@ public final class TokenCounter {
         for (var block : message.contentBlocks()) {
             if (block instanceof Message.TextBlock tb) {
                 total += count(tb.text());
+            } else if (block instanceof Message.ImageBlock) {
+                total += 1600; // approximate, provider resolution policies differ
             }
         }
 

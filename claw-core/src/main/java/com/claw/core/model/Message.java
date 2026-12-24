@@ -6,7 +6,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 
-import java.util.Collections;
+import java.util.Map;
 import java.util.List;
 import java.util.Objects;
 
@@ -53,8 +53,27 @@ public record Message(
     public Message {
         Objects.requireNonNull(role, "role must not be null");
         Objects.requireNonNull(content, "content must not be null");
+        if (content instanceof List<?> blocks) {
+            if (blocks.isEmpty()) throw new IllegalArgumentException("Empty content blocks");
+            content = blocks.stream().map(Message::block).toList();
+        } else if (!(content instanceof String)) throw new IllegalArgumentException("Unexpected message content");
         if (toolCalls == null) toolCalls = List.of();
         toolCalls = List.copyOf(toolCalls);
+    }
+
+    // Jackson materializes Object-valued content as a list of maps when reading a snapshot.
+    // Older sessions may omit the type discriminator.
+    private static ContentBlock block(Object value) {
+        if (value instanceof ContentBlock block) return block;
+        if (value instanceof Map<?,?> fields) {
+            Object type = fields.get("type");
+            if ((type == null || type.equals("text")) && fields.get("text") instanceof String text)
+                return new TextBlock(text);
+            if ((type == null || type.equals("image")) && fields.get("source") instanceof Map<?,?> source
+                    && source.get("media_type") instanceof String mime && source.get("data") instanceof String data)
+                return new ImageBlock(new ImageBlock.ImageSource(mime,data));
+        }
+        throw new IllegalArgumentException("Malformed message block");
     }
 
     // --- Convenience accessors ---
@@ -115,14 +134,14 @@ public record Message(
      * <p>Sealed to allow exhaustive {@code switch} handling. Known subtypes:
      * {@link TextBlock} and {@link ImageBlock}.</p>
      */
-    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = "type")
     @JsonSubTypes({
             @JsonSubTypes.Type(value = TextBlock.class, name = "text"),
             @JsonSubTypes.Type(value = ImageBlock.class, name = "image")
     })
     public sealed interface ContentBlock permits TextBlock, ImageBlock {
         /** Discriminator for JSON serialization. */
-        String type();
+        @JsonProperty("type") String type();
     }
 
     /** A plain-text content block. */

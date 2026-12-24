@@ -1,6 +1,7 @@
 package com.claw.cli;
 
 import com.claw.core.*;
+import com.claw.core.model.Message;
 import com.claw.core.permission.PermissionLevel;
 import com.claw.core.trace.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,6 +26,7 @@ public final class ClawApplication {
 
               -d, --workdir DIR        workspace root (paths with spaces supported)
               -p, --print PROMPT       answer once, use - for stdin
+              --image FILE             send one workspace screenshot with a batch prompt
               --json                   one JSON result on stdout
               --provider NAME          anthropic, openai, deepseek, deepseek-openai
               --model NAME             override configured model
@@ -70,6 +72,7 @@ public final class ClawApplication {
 
     private static int execute(String[] args, InputStream input, PrintStream out, PrintStream err, boolean tty)
             throws IOException, InterruptedException, java.util.concurrent.TimeoutException {
+        String image = null;
         String workdir = null, prompt = null, provider = null, model = null, resume = null, permission = null;
         boolean save = true, trace = true, verbose = false, json = false, markdown = false;
         var grants = new TreeSet<String>();
@@ -95,6 +98,10 @@ public final class ClawApplication {
                 case "-d","--workdir" -> workdir = value(options,option);
                 case "-p","--print" -> prompt = !tty && (options.isEmpty() || options.getFirst().startsWith("--"))
                         ? "-" : value(options,option);
+                case "--image" -> {
+                    if (image != null) throw new IllegalArgumentException("Only one image per prompt");
+                    image = value(options,option);
+                }
                 case "--provider" -> provider = value(options,option);
                 case "--model" -> model = value(options,option);
                 case "--demo" -> provider = "demo";
@@ -180,6 +187,7 @@ public final class ClawApplication {
             return 0;
         }
         boolean interactive = prompt == null && tty && !json;
+        if (interactive && image != null) throw new IllegalArgumentException("--image requires -p or stdin");
         if (interactive && timeout != 0) throw new IllegalArgumentException("--timeout requires batch mode");
         if (!interactive && (prompt == null || prompt.equals("-"))) {
             if (tty && prompt == null) throw new IllegalArgumentException("--json requires -p or piped input");
@@ -204,6 +212,8 @@ public final class ClawApplication {
         var context = ClawContext.create(provider,model,directory,rounds,level,sink);
         context.engine().setInputBudget(budget);
         if (saved != null) SessionStore.restore(context,saved);
+        if (image != null && !Set.of("anthropic","openai").contains(context.config().provider()))
+            throw new IllegalArgumentException("Image input requires a vision-capable OpenAI or Anthropic model");
         try (var servers = new com.claw.tools.mcp.McpServers()) {
             if (mcp != null) {
                 if (level == PermissionLevel.NONE || context.provider() instanceof DemoProvider)
@@ -220,7 +230,8 @@ public final class ClawApplication {
                 return 0;
             }
             var engine = context.engine();
-            String answer = BatchRun.chat(engine,prompt,timeout);
+            Message inputMessage = image == null ? Message.user(prompt) : Attachment.load(directory,image,prompt);
+            String answer = BatchRun.chat(engine,inputMessage,timeout);
             if (save) SessionStore.save(context);
             if (json) {
                 var result = new LinkedHashMap<String,Object>();

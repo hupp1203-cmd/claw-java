@@ -6,7 +6,7 @@ import java.nio.file.*;
 import java.util.Set;
 
 /** File tools never follow symbolic links. Bash is a separate, privileged capability. */
-abstract class WorkspaceTool implements Tool {
+public abstract class WorkspaceTool implements Tool {
     private final Path directory;
     static final int MAX_CHARS = 50_000;
     static final int MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -24,7 +24,11 @@ abstract class WorkspaceTool implements Tool {
     @Override public Path workingDirectory() { return directory; }
 
     protected Path resolve(String name) throws IOException {
-        Path root = workingDirectory().toRealPath();
+        return resolve(workingDirectory(),name);
+    }
+
+    public static Path resolve(Path directory, String name) throws IOException {
+        Path root = directory.toRealPath();
         Path path = root.resolve(name).normalize();
         if (!path.startsWith(root)) throw new SecurityException("Path outside workspace");
         Path current = root;
