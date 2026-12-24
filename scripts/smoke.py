@@ -55,8 +55,9 @@ class Model(BaseHTTPRequestHandler):
         finish = "stop"
         if last["role"] == "tool":
             message = {"content": "got " + prompt}
-        elif prompt in ("scan", "bash", "write"):
+        elif prompt in ("scan", "bash", "write", "mcp"):
             name, args = {
+                "mcp": ("mcp__local__echo", {"text": "hello"}),
                 "scan": ("find", {"glob": "*.java"}),
                 "bash": ("bash", {"command": "sleep 12; echo late > late.txt"}),
                 "write": ("write_file", {"path": "test.txt", "content": "test"}),
@@ -111,9 +112,14 @@ def smoke(server):
         run("-p", "write", "--allow", "write_file")
         assert {t["function"]["name"] for t in server.requests[-1]["tools"]} == {"read_file","find","grep","write_file"}
         assert (work / "test.txt").read_text() == "test"
+        config = Path(tmp) / "mcp.json"
+        config.write_text(json.dumps({"mcpServers": {"local": {
+            "command": sys.executable, "args": [str(ROOT / "scripts/echo_mcp.py")]}}}))
+        assert "denied" in run("-p","mcp","--mcp-config",str(config))["answer"]
+        assert "Echo: hello" in run("-p","mcp","--mcp-config",str(config),"--allow","mcp__local__echo")["answer"]
         events = (home / ".claw-java/runs" / (resumed["runId"] + ".jsonl")).read_text()
         assert "RetryScheduled" in events and "fake-only" not in events
-        print("PASS: stdin, JSON, space in workdir, tools, permissions, session, 429, 401, Anthropic")
+        print("PASS: stdin, JSON, space in workdir, tools, permissions, session, 429, 401, Anthropic, MCP")
 
 
 if __name__ == "__main__":

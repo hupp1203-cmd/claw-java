@@ -30,6 +30,7 @@ public final class ClawApplication {
               --model NAME             override configured model
               --permission MODE        ask, read-only, none, allow-all
                                        defaults: interactive ask, batch read-only
+              --mcp-config FILE       launch trusted local stdio MCP servers
               --allow edit,write_file  add named tools to read-only mode
               --resume ID              restore matching session (prefix or last)
               --max-rounds N           tool rounds (default 25)
@@ -60,11 +61,11 @@ public final class ClawApplication {
     }
 
     private static int execute(String[] args, InputStream input, PrintStream out, PrintStream err, boolean tty)
-            throws IOException {
+            throws IOException, InterruptedException {
         String workdir = null, prompt = null, provider = null, model = null, resume = null, permission = null;
         boolean save = true, trace = true, verbose = false, json = false, markdown = false;
         var grants = new TreeSet<String>();
-        Path eval = null;
+        Path eval = null, mcp = null;
         String command = "chat", replayId = "last";
         int rounds = AgentConfig.DEFAULT_MAX_TOOL_ROUNDS, budget = ContextBuilder.DEFAULT_INPUT_BUDGET, from = 1;
         var options = new ArrayDeque<>(Arrays.asList(args));
@@ -84,6 +85,7 @@ public final class ClawApplication {
                 case "--model" -> model = value(options,option);
                 case "--demo" -> provider = "demo";
                 case "--resume" -> resume = value(options,option);
+                case "--mcp-config" -> mcp = Path.of(value(options,option));
                 case "--allow" -> grants.addAll(List.of(value(options,option).split(",",-1)));
                 case "--permission" -> permission = value(options,option);
                 case "--max-rounds" -> rounds = positive(options,option,1000);
@@ -186,32 +188,39 @@ public final class ClawApplication {
         var context = ClawContext.create(provider,model,directory,rounds,level,sink);
         context.engine().setInputBudget(budget);
         if (saved != null) SessionStore.restore(context,saved);
-        if (!grants.isEmpty()) {
-            for (String tool : grants)
-                if (context.toolRegistry().get(tool) == null) throw new IllegalArgumentException("Unknown tool: " + tool);
-            context.permissions().grant(grants);
-        }
-        if (interactive) {
-            new ClawRepl(context,save).start();
+        try (var servers = new com.claw.tools.mcp.McpServers()) {
+            if (mcp != null) {
+                if (level == PermissionLevel.NONE || context.provider() instanceof DemoProvider)
+                    throw new IllegalArgumentException("MCP disabled for demo and permission none");
+                servers.load(mcp,directory,context.toolRegistry());
+            }
+            if (!grants.isEmpty()) {
+                for (String tool : grants)
+                    if (context.toolRegistry().get(tool) == null) throw new IllegalArgumentException("Unknown tool: " + tool);
+                context.permissions().grant(grants);
+            }
+            if (interactive) {
+                new ClawRepl(context,save).start();
+                return 0;
+            }
+            var engine = context.engine();
+            String answer = engine.chat(prompt);
+            if (save) SessionStore.save(context);
+            if (json) {
+                var result = new LinkedHashMap<String,Object>();
+                result.put("ok",true);
+                result.put("answer",answer);
+                result.put("provider",context.config().provider());
+                result.put("model",context.model());
+                result.put("runId",engine.lastRunId());
+                result.put("sessionId",engine.getSessionId());
+                result.put("estimatedTokens",engine.estimatedTokens());
+                result.put("usage",context.usageSummary());
+                result.put("tasks",engine.getConversation().tasks().items());
+                out.println(JSON.writeValueAsString(result));
+            } else out.println(answer);
             return 0;
         }
-        var engine = context.engine();
-        String answer = engine.chat(prompt);
-        if (save) SessionStore.save(context);
-        if (json) {
-            var result = new LinkedHashMap<String,Object>();
-            result.put("ok",true);
-            result.put("answer",answer);
-            result.put("provider",context.config().provider());
-            result.put("model",context.model());
-            result.put("runId",engine.lastRunId());
-            result.put("sessionId",engine.getSessionId());
-            result.put("estimatedTokens",engine.estimatedTokens());
-            result.put("usage",context.usageSummary());
-            result.put("tasks",engine.getConversation().tasks().items());
-            out.println(JSON.writeValueAsString(result));
-        } else out.println(answer);
-        return 0;
     }
 
     static PermissionLevel parseLevel(String mode) {

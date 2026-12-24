@@ -102,7 +102,8 @@ public class BashTool extends WorkspaceTool {
                         + (truncated ? "\n... (truncated)" : ""), truncated);
             }
         });
-        Thread.startVirtualThread(task);
+        // Native process pipes may pin Java 21 carrier threads and starve cancellation.
+        Thread.ofPlatform().daemon().name("claw-bash-drain").start(task);
         return task;
     }
 }
