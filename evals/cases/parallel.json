@@ -1,0 +1,9 @@
+{
+  "id":"parallel_read_batch", "prompt":"按顺序读取文件", "permission":"read-only",
+  "files":{"a":"first","b":"second"},
+  "steps":[
+    {"calls":[{"id":"a","name":"read_file","arguments":{"path":"a"}},{"id":"b","name":"read_file","arguments":{"path":"b"}}]},
+    {"lastContains":"second","text":"ok"}
+  ],
+  "expect":{"tools":["read_file","read_file"],"answer":"ok"}
+}

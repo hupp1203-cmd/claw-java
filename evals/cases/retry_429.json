@@ -1,0 +1,5 @@
+{
+  "id":"retry_429", "prompt":"等待限流恢复", "permission":"none",
+  "steps":[{"error":"RATE_LIMIT"},{"text":"ok"}],
+  "expect":{"tools":[],"retries":1,"answer":"ok"}
+}

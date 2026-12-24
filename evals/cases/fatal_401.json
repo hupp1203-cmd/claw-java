@@ -1,0 +1,5 @@
+{
+  "id":"fatal_401", "prompt":"鉴权失败", "permission":"none",
+  "steps":[{"error":"AUTH"}],
+  "expect":{"tools":[],"failure":"AUTH"}
+}

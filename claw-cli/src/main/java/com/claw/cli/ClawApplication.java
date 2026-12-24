@@ -19,6 +19,7 @@ public final class ClawApplication {
             Usage: claw [options]                       interactive session
                    claw -p "question" [--json]           single request
                    cat prompt.txt | claw [--json]        read stdin
+                   claw eval <file|dir> [--json]        run offline behavior tests
                    claw doctor | sessions                inspect local setup
                    claw replay <id|last> [--markdown] [--from-step N] [--dry-run]
 
@@ -61,6 +62,7 @@ public final class ClawApplication {
             throws IOException {
         String workdir = null, prompt = null, provider = null, model = null, resume = null, permission = null;
         boolean save = true, trace = true, verbose = false, json = false, markdown = false;
+        Path eval = null;
         String command = "chat", replayId = "last";
         int rounds = AgentConfig.DEFAULT_MAX_TOOL_ROUNDS, budget = ContextBuilder.DEFAULT_INPUT_BUDGET, from = 1;
         var options = new ArrayDeque<>(Arrays.asList(args));
@@ -91,6 +93,10 @@ public final class ClawApplication {
                     command = "replay";
                     replayId = value(options,option);
                 }
+                case "eval" -> {
+                    command = option;
+                    eval = Path.of(value(options,option));
+                }
                 case "doctor","sessions" -> command = option;
                 case "replay" -> {
                     command = option;
@@ -105,6 +111,19 @@ public final class ClawApplication {
             }
         }
 
+        if (command.equals("eval")) {
+            var report = EvalRunner.run(eval);
+            if (json) out.println(JSON.writeValueAsString(report));
+            else {
+                for (var r : report.results()) {
+                    out.printf("%-5s %-25s %d calls  %d tools  %d retries  %dms  %s%n",
+                            r.passed() ? "PASS" : "FAIL",r.id(),r.providerCalls(),r.toolCalls(),r.retries(),
+                            r.durationMs(),String.join(", ",r.problems()));
+                }
+                out.printf("%d/%d passed%n",report.passed(),report.total());
+            }
+            return report.passed() == report.total() ? 0 : 1;
+        }
         if (command.equals("replay")) {
             var report = RunReport.render(replayId,from,markdown);
             if (json) out.println(JSON.writeValueAsString(Map.of("report",report)));

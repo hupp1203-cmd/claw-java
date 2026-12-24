@@ -1,0 +1,8 @@
+{
+  "id":"workspace_boundary", "prompt":"验证路径", "permission":"allow-all",
+  "steps":[
+    {"calls":[{"id":"1","name":"read_file","arguments":{"path":"../missing"}}]},
+    {"lastContains":"outside workspace", "text":"拒绝访问"}
+  ],
+  "expect":{"tools":["read_file"],"toolErrors":1,"answer":"拒绝访问"}
+}

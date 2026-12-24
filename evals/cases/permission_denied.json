@@ -1,0 +1,8 @@
+{
+  "id":"permission_denied", "prompt":"只读查看文件", "permission":"read-only",
+  "steps":[
+    {"calls":[{"id":"1","name":"write_file","arguments":{"path":"oops","content":"unwanted"}}]},
+    {"lastContains":"Permission denied", "text":"拒绝写入"}
+  ],
+  "expect":{"tools":[],"denied":1,"answer":"拒绝写入"}
+}

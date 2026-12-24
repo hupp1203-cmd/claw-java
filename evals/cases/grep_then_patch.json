@@ -1,0 +1,17 @@
+{
+  "id": "grep_then_patch",
+  "prompt": "定位加法错误并修复",
+  "permission": "allow-all",
+  "files": {"src/Calc.java": "class Calc { int add(int a, int b) { return a - b; } }"},
+  "steps": [
+    {"calls": [{"id":"1","name":"grep","arguments":{"pattern":"return","fileGlob":"**/*.java"}}]},
+    {"lastContains":"Calc.java:1", "calls":[{"id":"2","name":"read_file","arguments":{"path":"src/Calc.java"}}]},
+    {"lastContains":"return a - b;", "calls":[{"id":"3","name":"edit","arguments":{"path":"src/Calc.java","oldText":"a - b","newText":"a + b"}}]},
+    {"lastContains":"File edited", "text":"已修正"}
+  ],
+  "expect": {
+    "tools":["grep","read_file","edit"],
+    "answer":"已修正",
+    "files":{"src/Calc.java":"class Calc { int add(int a, int b) { return a + b; } }"}
+  }
+}
