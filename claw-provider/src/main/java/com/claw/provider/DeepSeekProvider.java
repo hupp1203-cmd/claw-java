@@ -40,8 +40,7 @@ public final class DeepSeekProvider extends OpenAiCompatibleProvider {
 
     @Override
     protected String apiUrl() {
-        String endpoint = ClawConfig.get("DEEPSEEK_API_ENDPOINT");
-        return (endpoint != null && !endpoint.isBlank()) ? endpoint : DEFAULT_ENDPOINT;
+        return ClawConfig.trusted("DEEPSEEK_API_ENDPOINT", DEFAULT_ENDPOINT);
     }
 
     @Override

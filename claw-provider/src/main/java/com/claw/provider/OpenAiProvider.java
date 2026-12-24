@@ -25,7 +25,7 @@ public final class OpenAiProvider extends OpenAiCompatibleProvider {
 
     @Override
     protected String apiUrl() {
-        return "https://api.openai.com/v1/chat/completions";
+        return com.claw.core.ClawConfig.trusted("OPENAI_API_ENDPOINT", "https://api.openai.com/v1/chat/completions");
     }
 
     @Override

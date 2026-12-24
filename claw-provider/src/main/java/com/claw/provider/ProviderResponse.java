@@ -1,121 +1,75 @@
 package com.claw.provider;
 
+import com.claw.core.ProviderFailure;
 import com.claw.core.model.ToolCall;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.*;
+import java.util.*;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-
-/**
- * A sealed response from a model provider. Two variants exist:
- * <ul>
- *   <li>{@link TextResponse} — a plain text completion</li>
- *   <li>{@link ToolCallResponse} — one or more tool calls requested by the model</li>
- * </ul>
- */
+/** Text accompanying a tool request is part of the next turn's history as well. */
 public sealed interface ProviderResponse {
+    ObjectMapper MAPPER = new ObjectMapper()
+            .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
-    ObjectMapper MAPPER = new ObjectMapper();
-
-    /** A text-only completion. */
+    String content();
     record TextResponse(String content) implements ProviderResponse {}
+    record ToolCallResponse(String content, List<ToolCall> toolCalls) implements ProviderResponse {
+        public ToolCallResponse(List<ToolCall> calls) { this("", calls); }
+        public ToolCallResponse { toolCalls = List.copyOf(toolCalls); }
+    }
 
-    /** A tool-call-only completion, using the canonical {@link ToolCall} from claw-core. */
-    record ToolCallResponse(List<ToolCall> toolCalls) implements ProviderResponse {}
+    static ProviderFailure malformed() {
+        return new ProviderFailure(ProviderFailure.Kind.PROTOCOL, "Malformed or incomplete model response", 0);
+    }
 
-    /**
-     * Parse a raw JSON response body into a {@link ProviderResponse}.
-     * <p>
-     * This method attempts to detect the provider format automatically:
-     * <ul>
-     *   <li><b>Anthropic</b> — {@code content} array with {@code type: "text"} or {@code "tool_use"}</li>
-     *   <li><b>OpenAI / DeepSeek</b> — {@code choices[0].message}</li>
-     * </ul>
-     *
-     * @param json the raw response JSON as a string
-     * @return a parsed response
-     */
-    static ProviderResponse parse(String json) {
+    static JsonNode json(String raw) throws ProviderFailure {
         try {
-            JsonNode root = MAPPER.readTree(json);
-
-            // Anthropic format: { "content": [...] }
-            if (root.has("content") && root.get("content").isArray()) {
-                return parseAnthropic(root.get("content"));
-            }
-
-            // OpenAI/DeepSeek format: { "choices": [...] }
-            if (root.has("choices") && root.get("choices").isArray()) {
-                JsonNode msg = root.get("choices").get(0).get("message");
-                if (msg != null) {
-                    return parseOpenAi(msg);
-                }
-            }
-
-            // Fallback: treat as text
-            return new TextResponse(root.toString());
+            return MAPPER.readTree(raw);
         } catch (Exception e) {
-            return new TextResponse(json);
+            throw malformed();
         }
     }
 
-    private static ProviderResponse parseAnthropic(JsonNode content) {
-        List<ToolCall> toolCalls = new ArrayList<>();
-        StringBuilder text = new StringBuilder();
-
-        for (JsonNode block : content) {
-            String type = block.has("type") ? block.get("type").asText() : "";
-            if ("text".equals(type) && block.has("text")) {
-                if (!text.isEmpty()) text.append("\n");
-                text.append(block.get("text").asText());
-            } else if ("tool_use".equals(type)) {
-                String id = block.has("id") ? block.get("id").asText() : "";
-                String name = block.has("name") ? block.get("name").asText() : "";
-                @SuppressWarnings("unchecked")
-                Map<String, Object> input = block.has("input")
-                        ? MAPPER.convertValue(block.get("input"), Map.class)
-                        : Collections.emptyMap();
-                toolCalls.add(new ToolCall(id, name, input));
-            }
+    static ToolCall tool(String id, String name, JsonNode args) throws ProviderFailure {
+        if (id.isBlank() || name.isBlank() || !args.isObject()) throw malformed();
+        try {
+            return new ToolCall(id, name, MAPPER.convertValue(args, new TypeReference<Map<String,Object>>() {}));
+        } catch (RuntimeException e) {
+            throw malformed();
         }
-
-        if (!toolCalls.isEmpty()) {
-            return new ToolCallResponse(Collections.unmodifiableList(toolCalls));
-        }
-        return new TextResponse(text.toString());
     }
 
-    private static ProviderResponse parseOpenAi(JsonNode message) {
-        // Check for tool_calls
-        if (message.has("tool_calls") && message.get("tool_calls").isArray()) {
-            List<ToolCall> toolCalls = new ArrayList<>();
-            for (JsonNode tc : message.get("tool_calls")) {
-                String id = tc.has("id") ? tc.get("id").asText() : "";
-                JsonNode fn = tc.get("function");
-                String name = fn != null && fn.has("name") ? fn.get("name").asText() : "";
-                Map<String, Object> arguments = Collections.emptyMap();
-                if (fn != null && fn.has("arguments")) {
-                    String argsStr = fn.get("arguments").asText();
-                    try {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> parsed = MAPPER.readValue(argsStr, Map.class);
-                        arguments = parsed;
-                    } catch (Exception ignored) {
-                        // leave as empty map
-                    }
+    static ProviderResponse result(String text, List<ToolCall> calls) throws ProviderFailure {
+        if (!calls.isEmpty()) return new ToolCallResponse(text, calls);
+        if (text.isEmpty()) throw malformed();
+        return new TextResponse(text);
+    }
+
+    static ProviderResponse parse(String raw) throws ProviderFailure {
+        JsonNode root = json(raw);
+        var calls = new ArrayList<ToolCall>();
+        var text = new StringBuilder();
+        if (root.path("content").isArray()) {
+            for (var block : root.path("content")) {
+                switch (block.path("type").asText()) {
+                    case "text" -> text.append(block.path("text").asText(""));
+                    case "tool_use" -> calls.add(tool(block.path("id").asText(""),
+                            block.path("name").asText(""), block.path("input")));
                 }
-                toolCalls.add(new ToolCall(id, name, arguments));
             }
-            return new ToolCallResponse(Collections.unmodifiableList(toolCalls));
+            if ("max_tokens".equals(root.path("stop_reason").asText()) && !calls.isEmpty()) throw malformed();
+        } else {
+            var choice = root.path("choices").path(0);
+            var message = choice.path("message");
+            text.append(message.path("content").asText(""));
+            for (var call : message.path("tool_calls")) {
+                var fn = call.path("function");
+                calls.add(tool(call.path("id").asText(""), fn.path("name").asText(""),
+                        json(fn.path("arguments").asText(""))));
+            }
+            if ("length".equals(choice.path("finish_reason").asText()) && !calls.isEmpty()) throw malformed();
         }
-
-        // Plain text
-        String content = message.has("content")
-                ? message.get("content").asText("")
-                : "";
-        return new TextResponse(content);
+        return result(text.toString(), calls);
     }
 }

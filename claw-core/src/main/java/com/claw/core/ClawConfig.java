@@ -32,6 +32,14 @@ public final class ClawConfig {
     public static final Path USER_CONFIG = Path.of(System.getProperty("user.home"), ".claw-java", "config");
 
     private static final Properties props;
+    private static final Properties user = new Properties();
+
+    /** Never allow a checked-out project to redirect user API keys or set permissions. */
+    public static String trusted(String key, String fallback) {
+        String value = System.getenv(key);
+        if (value == null || value.isBlank()) value = user.getProperty(key);
+        return value == null || value.isBlank() ? fallback : value.trim();
+    }
 
     static {
         initUserConfig();
@@ -85,7 +93,9 @@ public final class ClawConfig {
                     # DeepSeek options:
                     # DEEPSEEK_DEFAULT_MODEL=deepseek-v4-pro[1m]
                     # DEEPSEEK_API_ENDPOINT=https://api.deepseek.com/v1/chat/completions
-                    """);
+                    """, java.nio.file.StandardOpenOption.CREATE_NEW);
+            if (USER_CONFIG.getFileSystem().supportedFileAttributeViews().contains("posix"))
+                Files.setPosixFilePermissions(USER_CONFIG, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
             log.info("Created config template at {}", USER_CONFIG);
         } catch (IOException e) {
             log.warn("Failed to create config template at {}: {}", USER_CONFIG, e.getMessage());
@@ -95,12 +105,12 @@ public final class ClawConfig {
     private static Properties loadAll() {
         var merged = new Properties();
 
-        // User-level (loaded first, so project-level can override)
-        loadFile(merged, USER_CONFIG);
+        loadFile(user, USER_CONFIG);
 
-        // Project-level (higher priority — overrides user config)
+        // Project config only provides defaults for non-sensitive options.
         Path projectConfig = Path.of(System.getProperty("user.dir"), ".claw-java", "config");
         loadFile(merged, projectConfig);
+        merged.putAll(user);
 
         log.debug("ClawConfig loaded {} keys", merged.size());
         return merged;
