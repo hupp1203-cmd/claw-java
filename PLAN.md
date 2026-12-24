@@ -1,5 +1,7 @@
 # PLAN — claw-java Harness Engineering Roadmap
 
+> 本文记录 1.1 时期的演进计划。1.2 的实际实现与已知限制见 [STATUS.md](STATUS.md)。
+
 > 核心定位：不要把 claw-java 做成“Claude Code 功能复刻清单”，而要做成一个可观察、可回放、可评估、可中断、可控权限、可扩展工具生态的 **Agent Harness**。
 >
 > 判断标准：每加一个能力，都必须回答三个问题：

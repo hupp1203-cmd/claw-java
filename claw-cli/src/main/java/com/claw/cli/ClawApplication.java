@@ -40,6 +40,7 @@ public final class ClawApplication {
               --no-save                do not save conversation content
               --no-trace               do not write run metadata
               --demo                   offline file scan, no API key needed
+              -V, --version            show build version
               -h, --help               show usage
             """;
 
@@ -85,6 +86,11 @@ public final class ClawApplication {
                 option = option.substring(0,equals);
             }
             switch (option) {
+                case "-V","--version" -> {
+                    String version = ClawApplication.class.getPackage().getImplementationVersion();
+                    out.println("Claw-Java " + Objects.requireNonNullElse(version,"dev"));
+                    return 0;
+                }
                 case "-h","--help" -> { out.print(HELP); return 0; }
                 case "-d","--workdir" -> workdir = value(options,option);
                 case "-p","--print" -> prompt = !tty && (options.isEmpty() || options.getFirst().startsWith("--"))

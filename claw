@@ -10,6 +10,7 @@ done
 dir="$(cd -P "$(dirname "$source_path")" && pwd)"
 shopt -s nullglob
 jars=("$dir"/claw-cli/target/claw-cli-*.jar)
+if (( ! ${#jars[@]} )); then jars=("$dir"/claw-cli-*.jar); fi
 if (( ! ${#jars[@]} )); then jars=("$HOME"/.claw-java/claw-cli-*.jar); fi
 if (( ! ${#jars[@]} )); then
     echo "claw: jar not found. Run mvn package in $dir." >&2

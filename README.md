@@ -1,188 +1,158 @@
 # 🦞 Claw-Java
 
-**类比Claude Code 架构的 Java 21 Agent** — 用 Java 实现的 Agent 核心引擎。
+Java 21 编写的终端编程助手。它可以搜索代码、精准修改文件、运行命令、并行分析项目，也能记录每次运行的工具决策、失败位置和重试过程。支持 OpenAI、Anthropic、DeepSeek 与本地 stdio MCP 工具。
 
-> 📖 学习项目，不是 Claude Code 的替代品。目标是让你理解 Agent 的架构精髓，而不是绕过 Anthropic 的定价。
+## 从这里开始
 
-## ✨ v1.1 更新
-
-- **统一消息模型** — 消除 claw-core ↔ claw-provider 双重类型，ProviderRequest 直接使用核心 Message/ToolCall
-- **流式输出** — AgentLoop 支持 streaming token 回调，REPL 实时渲染
-- **工具扩展** — 新增 `edit`（精准替换）、`web_fetch`（抓取网页）、`find`（文件查找）工具
-- **精确 Token 计数** — 接入 jtokkit (CL100K_BASE)，自动回退到 char/4
-- **权限系统** — PermissionManager 已接入 AgentLoop，支持 NONE/ASK/ALLOW_ALL 三级控制
-- **工作目录穿透** — Tool 接口支持 workingDirectory()，BashTool/文件工具自动遵循
-- **子 Agent 并行** — `dispatch_agents` 工具支持并行派发多个子 Agent，虚拟线程 + 全局 deadline 控制
-
-## 🏗 架构
-
-```
-┌─────────────────────────────────────────────┐
-│                  claw-cli                    │
-│         JLine REPL (交互式终端)              │
-│         ClawContext (手动 DI)                │
-└──────────────────┬──────────────────────────┘
-                   │
-    ┌──────────────┼──────────────┐
-    ▼              ▼              ▼
-┌────────┐  ┌────────────┐  ┌──────────┐
-│claw-core│  │claw-provider│  │claw-tools│
-│ 引擎    │  │ API适配层   │  │ 工具系统  │
-└────────┘  └────────────┘  └──────────┘
-```
-
-### 模块
-
-| 模块 | 对标源码 | 功能 |
-|------|---------|------|
-| **claw-core** | `packages/agent/query.ts` | AgentLoop（核心循环）、QueryEngine（编排层）、Conversation（会话管理）、SubAgentDispatcher（并行子 Agent） |
-| **claw-provider** | `packages/provider/` | Provider SPI、Anthropic/OpenAI/DeepSeek 实现 |
-| **claw-tools** | `packages/tool-registry/` | Tool 接口、注册表、7 个内置工具（Bash/读文件/写文件/grep/edit/web_fetch/find） |
-| **claw-cli** | `packages/cli/` + `packages/repl/` | JLine REPL、命令解析、上下文装配、DispatchTool、SessionStore |
-
-## 🚀 快速开始
+**已经下载便携包**时，安装 Java 21 后解压，在解压目录打开终端。Linux 和 macOS 用 `./claw`，Windows 用 `claw.cmd`。只有 JAR 时，也可以用 `java -jar claw-cli-1.2.0-SNAPSHOT.jar --help`。
 
 ```bash
-# 需要 Java 21 + Maven 3.8+
-git clone git@github.com:hupp1203-cmd/claw-java.git
+./claw --version
+./claw doctor
+./claw --demo -p "查看示例" --no-save --no-trace
+./claw eval evals/cases
+```
+
+`--demo` 通过固定脚本让真实的 `find` 工具列出最多 10 个文件，不调用模型。`eval` 在独立的临时目录运行离线行为测试。两者都无需 API 密钥。
+
+**从源码构建**需要 JDK 21 和 Maven 3.8+。
+
+```bash
+git clone https://github.com/hupp1203-cmd/claw-java.git
 cd claw-java
-
-# 设置 API Key（三选一）
-export ANTHROPIC_API_KEY=sk-ant-...
-# 或
-export DEEPSEEK_API_KEY=sk-...
-
-# 编译运行
-mvn install -q -DskipTests
-mvn exec:java -pl claw-cli
+mvn clean verify
+./claw --help
 ```
 
-```
-╔══════════════════════════════════════════╗
-║            🦞  Claw-Java                  ║
-║  Claude Code architecture in Java 21     ║
-╚══════════════════════════════════════════╝
-Provider: anthropic | Model: claude-sonnet-4-20250514
+已下载改进版源码时，直接在解压后的项目根目录执行后两条命令。首次构建会从 Maven Central 下载依赖。`python3 scripts/package.py` 可以生成包含启动脚本、JAR 和评测用例的 ZIP。
 
-claw> 帮我读一下 pom.xml
-claw> /tools
-claw> /model deepseek-chat
-claw> /resume          # 列出历史会话
-claw> /resume <id>     # 恢复指定会话
-claw> /help
-claw> /exit
+## 接入模型
+
+运行 `./claw doctor` 查看配置位置和已配置的服务商。它只做本地检查，不能验证密钥是否有效。把对应密钥写入 `~/.claw-java/config` 或环境变量。配置文件示例如下。
+
+```properties
+OPENAI_API_KEY=填入自己的密钥
+CLAW_PROVIDER=openai
+CLAW_MODEL=gpt-4o
 ```
 
-## 🧠 核心架构图
+| `--provider` | 密钥变量 | 可选完整 API 地址 |
+|---|---|---|
+| `openai` | `OPENAI_API_KEY` | `OPENAI_API_ENDPOINT` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_API_ENDPOINT` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `DEEPSEEK_ANTHROPIC_ENDPOINT` |
+| `deepseek-openai` | `DEEPSEEK_API_KEY` | `DEEPSEEK_API_ENDPOINT` |
 
-```mermaid
-flowchart TD
-    U[👤 用户输入] --> REPL[ClawRepl<br/>JLine 终端]
-    REPL --> QE[QueryEngine.chat<br/>编排层]
-    QE --> AL{AgentLoop.run<br/>★ 核心循环}
+`deepseek` 使用 Anthropic Messages 协议，`deepseek-openai` 使用 OpenAI Chat Completions 协议。模型名可通过 `--model` 指定，请使用账号支持的名称。自定义服务地址需包含请求路径，例如 `https://example.com/v1/chat/completions`。仅为可信服务配置密钥。
 
-    AL -->|每轮| BM[buildMessages<br/>构建消息列表]
-    BM --> PC[Provider.complete<br/>调用 LLM API]
-    PC --> PR[parseResponse<br/>解析响应]
+命令行优先于环境变量，环境变量优先于用户配置。兼容旧版启动目录下的 `.claw-java/config` 中的密钥和 DeepSeek 模型默认值。自定义地址、`CLAW_SYSTEM_PROMPT`、默认服务商和工作目录只读环境或用户配置。请勿把密钥提交到版本库。
 
-    PR -->|文本| ST[streaming token<br/>实时输出到终端]
-    ST --> DONE[✅ 返回结果]
+## 三种常用方式
 
-    PR -->|tool_call| TC{tool_call?}
-    TC -->|Yes| EXEC[ToolRegistry.execute<br/>执行工具]
-    EXEC --> AR[append result<br/>追加到对话]
-    AR --> AL
+```bash
+# 交互式会话，目录名可包含空格
+./claw -d "/path/to/my project" --provider openai
 
-    AL -->|超 25 轮| LIMIT[⚠️ 达到上限<br/>执行剩余工具后强制返回]
+# 只读批处理，标准输出是一条 JSON
+./claw -p "说明调用链并列出相关文件" --json --timeout 120
 
-    TC -->|dispatch_agents| DA[SubAgentDispatcher<br/>并行虚拟线程]
-    DA -->|每个子 Agent| SAL[AgentLoop<br/>独立 Conversation]
-    SAL --> DA
-    DA -->|合并结果| AR
-
-    subgraph Tools[🔧 内置工具]
-        Bash[bash]
-        Read[read_file]
-        Write[write_file]
-        Edit[edit]
-        Grep[grep]
-        Find[find]
-        Fetch[web_fetch]
-        Dispatch[dispatch_agents]
-    end
-
-    EXEC --> Tools
-
-    subgraph Providers[🤖 LLM Provider]
-        Anthro[Anthropic]
-        DS[DeepSeek]
-        OAI[OpenAI]
-    end
-
-    PC --> Providers
-
-    subgraph Session[💾 会话管理]
-        Conv[Conversation<br/>消息存储]
-        Comp[compact<br/>压缩]
-        Persist[SessionStore<br/>~/.claw-java/sessions/]
-    end
-
-    QE --> Session
+# 从管道读取任务，允许精确编辑，不授权 shell
+cat task.md | ./claw -p --allow edit --max-rounds 8 --json
 ```
 
-> 上图是 Agent 主循环的完整流程 — 对标 Claude Code 的 `query.ts` 架构。
+| 权限 | 行为 |
+|---|---|
+| `ask` | 交互默认。输入 `y` 批准一次，回车或 `n` 拒绝，`always` 记住批准，`never` 禁止本会话内该工具 |
+| `read-only` | 批处理默认。仅允许 `find`、`grep`、`read_file` |
+| `none` | 不提供工具定义，即使模型返回工具调用也拒绝 |
+| `allow-all` | 允许全部已注册工具。仅应在可信、隔离的环境使用 |
 
-## 📁 关键源码导览
+- `--allow edit,write_file` 在只读工具上追加授权。`--allow bash` 允许任意命令，具有当前用户的系统权限。`--permission ask` 无法在批处理中使用。
+- 在 `ask` 下，`always` 对 Bash 只匹配同一条命令，对写入和编辑只匹配相同工具和路径，对抓取只匹配相同 URL。其余工具按名称记忆。`/permissions reset` 清除临时决定。`/clear` 与恢复会话也会清除临时决定，命令行授权仍然有效。
+- 文件工具限制在工作目录，拒绝符号链接和 `.git`、`.claw-java`、`.ssh`、`.aws`、`.env` 等路径。搜索默认跳过隐藏项。文件工具对读写文本设有 8 MiB 限制。网络抓取限制响应大小并检查目标地址。
+- **工作目录不等于操作系统沙箱。** Bash 和用户配置的 MCP 程序可访问工作区外的资源。仓库内其他敏感文件仍可能被读取并发给模型。处理不可信项目时请使用隔离账户或容器。
 
-### 最值得读的文件
+## 交互命令速查
 
-| 文件 | 说明 |
-|------|------|
-| `claw-core/.../AgentLoop.java` | **★ 核心循环** — 最精华的部分，从 `query.ts` 翻译过来 |
-| `claw-core/.../SubAgentDispatcher.java` | 并行子 Agent 调度，虚拟线程 + 全局 deadline |
-| `claw-core/.../QueryEngine.java` | 编排层，管理会话生命周期 |
-| `claw-provider/.../AnthropicProvider.java` | Anthropic Messages API 适配 |
-| `claw-cli/.../ClawContext.java` | 手动依赖注入，桥接各模块 |
-| `claw-cli/.../DispatchTool.java` | `dispatch_agents` 工具实现 |
-| `claw-cli/.../SessionStore.java` | 会话持久化（JSON → `~/.claw-java/sessions/`） |
+| 命令 | 用途 |
+|---|---|
+| `/help`、`/tools` | 查看命令和工具。Tab 可补全命令 |
+| `/model [名称]` | 查看或切换当前服务商的模型，保留对话与工作目录 |
+| `/context`、`/usage` | 查看上下文估算和本次打开会话以来服务商已报告的用量 |
+| `/permissions [模式或 reset]` | 查看或更改权限 |
+| `/tasks` | 列出任务。用 `/tasks add 编写测试`、`/tasks start 1`、`/tasks done 1` 或 `/tasks remove 1` 更新 |
+| `/pin [内容]`、`/unpin 1` | 固定或移除长期约束，压缩后保留 |
+| `/changes`、`/diff [序号]`、`/undo` | 查看文件工具改动、预览或撤销最近一次修改 |
+| `/compact` | 请求模型总结较旧的历史，保留首条请求和最近一轮完整对话 |
+| `/resume [ID 或 last]`、`/clear` | 列出会话、按唯一前缀恢复、另开会话 |
+| `/runs`、`/debug [ID 或 last]` | 查看近期运行、复查一次运行的事件 |
+| `/exit`、`/quit` | 退出。输入行末加反斜杠可续行。运行中按 Ctrl-C 取消 |
 
-### 文件数量
+`/undo` 只跟踪本次打开会话以来 `edit` 与 `write_file` 完成的改动，最多 30 次且合计最多约 800 万字符。撤销新建文件时会删除该文件，保留创建的目录。文件已变化、有外部改动冲突或超出记录上限时，需自行核对。无法撤销 Bash、MCP、网络操作或恢复上次进程里的撤销栈。
 
+## 长任务和自动化
+
+- `--max-rounds` 默认 25。耗尽后只请求一次文字总结，不再执行工具。连续的只读调用最多 4 个并发，按模型给出的顺序写回结果。写入、Shell 和外部工具串行。
+- `--budget` 默认 64,000 个估算输入 token。估算采用 CL100K_BASE，未包含所有服务商特有开销和工具 schema。超限时会压缩早期历史或缩短本轮请求里的工具输出。`/usage` 与 JSON 的 `usage` 汇总成功响应中服务商报告的用量，包含子任务，不代表精确账单。
+- `dispatch_agents` 最多分派 10 个独立任务，每个子任务仅能读取项目文件，无法继续分派。`todo_write` 用于更新会话清单。清单与固定备注随会话保存。
+- 对 429、5xx 和部分网络错误最多请求 3 次。收到流式文本后不重放。401/403 直接失败。服务商报告上下文过长时只有在可缩短输入的情况下才重试一次。
+- `--timeout 120` 限制单次批处理的模型调用、工具执行和退避总时间。退出码 0 表示运行完成，1 表示运行或评测失败，2 表示参数错误，124 表示超时，130 表示中断。工具失败可交给模型处理，运行完成不保证所有工具都成功。
+- `--verbose` 把事件写入标准错误。`--json` 面向批处理。中断和超时不会回滚已产生的副作用，重试之前请检查实际文件状态。
+
+```bash
+./claw sessions --json
+./claw --resume last -p "继续完成剩余任务" --json
+./claw runs
+./claw replay last --dry-run
+./claw replay last --from-step 3 --markdown > report.md
 ```
-claw-core/      16 Java files  (AgentLoop, QueryEngine, SubAgent, SubAgentDispatcher, Conversation, TokenCounter...)
-claw-provider/   9 Java files  (Provider, AnthropicProvider, OpenAI, DeepSeek, DeepSeekAnthropic...)
-claw-tools/      9 Java files  (Tool, ToolRegistry, BashTool, ReadFileTool, EditTool, WebFetchTool, FindTool...)
-claw-cli/        5 Java files  (ClawApplication, ClawRepl, ClawContext, DispatchTool, SessionStore)
+
+会话以明文 JSON 原子替换到 `~/.claw-java/sessions/`，可能包含提示词、源代码和工具输出。`--no-save` 可禁用保存。新会话会记录工作目录，恢复时需要相同的目录与服务商。旧版没有目录字段的会话无法做此校验。
+
+运行元数据写入 `~/.claw-java/runs/<runId>.jsonl`，不记录原始消息、请求头或工具参数。`--no-trace` 可禁用。回放只读取事件，不会重新执行模型请求或工具。
+
+## 接入本地 MCP 工具
+
+仅加载明确指定的可信 JSON 配置。指定 `--mcp-config` 会在启动时执行配置里的程序并进行工具发现，先于工具调用确认。请检查命令、参数和环境变量。服务端应通过标准输入输出传输逐行 JSON-RPC。
+
+```json
+{
+  "mcpServers": {
+    "local": {
+      "command": "python3",
+      "args": ["/absolute/path/to/scripts/echo_mcp.py"]
+    }
+  }
+}
 ```
 
-## 🔍 与原版的关键对照
+```bash
+./claw --mcp-config /path/to/mcp.json
+./claw --mcp-config /path/to/mcp.json --allow mcp__local__echo -p "使用 echo 工具返回 hello"
+```
 
-| 概念 | Claude Code (TypeScript) | Claw-Java (Java 21) |
-|------|-------------------------|---------------------|
-| 主循环 | `query.ts` 生成器函数 | `AgentLoop.run()` for 循环 |
-| 编排器 | `QueryEngine.ts` | `QueryEngine.java` |
-| 子 Agent | `AgentTool` | `SubAgent` + `SubAgentDispatcher` + `DispatchTool` |
-| Provider | `claudeLegacyRuntime.ts` | `AnthropicProvider.java` |
-| 工具注册 | `tool-registry/src/tools/` | `ToolRegistry` + `Tool` interface |
-| 会话压缩 | `Conversation.compact()` | `Conversation.compact()` (相同逻辑) |
-| 权限 | `permission/` | `PermissionManager` + `PermissionLevel` enum |
-| 会话持久化 | append-only JSONL (`~/.claude/projects/`) | 全量 JSON (`~/.claw-java/sessions/`) |
-| 状态管理 | Zustand store | 手动 DI (ClawContext) |
+外部工具使用 `mcp__服务名__工具名`。当前支持本地 stdio、工具发现、文本与结构化结果。中断正在调用的 MCP 服务会终止该进程，需要重新启动 CLI 才能再次使用它。`--demo` 和 `--permission none` 禁用 MCP。
 
-## 🎮 Demo
+## 开发与验证
 
-飞机大战游戏由 Claw-Java 自主升级：[hupp1203-cmd.github.io/plane-war](https://hupp1203-cmd.github.io/plane-war/)
+```bash
+mvn clean verify
+./claw eval evals/cases --json
+python3 scripts/smoke.py
+python3 scripts/terminal_smoke.py
+```
 
-> **v2 — 手机端适配**：触摸滑动控制、全屏自适应、暂停/继续、退出按钮、刘海屏适配
->
-> v1 升级内容：WASD 键盘控制、3条命系统、localStorage 最高分 — 全部由 Claw-Java 自主完成。
+后两个脚本需要 Python 3.10+ 和本机回环网络，终端测试还需 tmux。所有默认测试使用本地替身，不会消耗模型额度。显式加 `-Dclaw.live=true` 才会运行需要真实凭据的集成测试。
 
-## ⚠️ 免责声明
+| 模块 | 阅读入口 |
+|---|---|
+| `claw-core` | `AgentLoop`、`QueryEngine`、`ContextBuilder`、`PermissionManager`、`RunTrace` |
+| `claw-provider` | `HttpProvider`、`RequestCodec`、`StreamDecoder`、`Usage` |
+| `claw-tools` | `ToolRegistry`、`WorkspaceTool`、`ChangeHistory`、`McpServers` |
+| `claw-cli` | `ClawApplication`、`ClawContext`、`ClawRepl`、`SessionStore`、`EvalRunner` |
 
-本项目**仅供学习研究**。基于对 Anthropic Claude Code 泄露源码的架构分析（非代码复制），用 Java 重新实现了相同的架构模式。不包含 Anthropic 的专有代码、训练数据或模型权重。
+查看 [实现状态](STATUS.md)、[项目路线图](PLAN.md) 和 [原有示例](https://hupp1203-cmd.github.io/plane-war/)。本项目供学习和研究使用。
 
-没有复制一行 TypeScript 代码。架构模式的重新实现属于「思想」层面，不受版权保护。
-
-## 📄 License
+## License
 
 MIT
