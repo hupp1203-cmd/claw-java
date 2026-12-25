@@ -9,6 +9,7 @@ mvn clean verify
 ./claw eval evals/cases
 python3 scripts/smoke.py
 python3 scripts/terminal_smoke.py
+python3 scripts/terminal_recovery.py
 ```
 
 | 层级 | 当前覆盖 |
@@ -16,8 +17,8 @@ python3 scripts/terminal_smoke.py
 | 核心 | 轮次上限与权限、重试分类、取消、连续只读调用并行、保序、上下文限额、工具配对、任务清单 |
 | 协议 | OpenAI 与 Anthropic 工具编解码、SSE 分片、断流、429 和认证失败、缓存 token 统计 |
 | 工具 | 工作区范围、符号链接、文件读写和撤销、命令输出限制与超时、MCP 进程退出与调用错误 |
-| CLI | JSON 和管道输入、唯一前缀、切换模型、子任务父子运行 ID、临时目录内的真实 JAR 运行 |
-| 终端 | tmux 中的交互授权、Ctrl-C 取消 SSE、差异预览、撤销、固定备注、任务清单和恢复 |
+| CLI | JSON 和管道输入、唯一前缀、切换模型、子任务并发和权限隔离、父子运行 ID、图片编码与恢复、临时目录内的真实 JAR 运行 |
+| 终端 | tmux 中的交互授权、Ctrl-C 取消 SSE、差异预览、并发分支后用量和撤销、固定备注、任务清单、压力测试中断与恢复 |
 
 首批脚本评测通过 6/6。它们使用固定模型决策，验证执行引擎行为，无法推断任意真实模型的任务成功率。
 

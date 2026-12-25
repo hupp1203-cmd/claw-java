@@ -25,6 +25,7 @@ jobs:
         run: |
           if ! command -v tmux >/dev/null; then sudo apt-get update && sudo apt-get install -y tmux; fi
           python3 scripts/terminal_smoke.py
+          python3 scripts/terminal_recovery.py
       - run: python3 scripts/package.py
       - name: Upload CLI and evaluation report
         uses: actions/upload-artifact@v4

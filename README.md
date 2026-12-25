@@ -117,7 +117,7 @@ cat task.md | ./claw -p --allow edit --max-rounds 8 --json
 ./claw replay last --from-step 3 --markdown > report.md
 ```
 
-会话以明文 JSON 原子替换到 `~/.claw-java/sessions/`，可能包含提示词、源代码和工具输出。`--no-save` 可禁用保存。新会话会记录工作目录，恢复时需要相同的目录与服务商。旧版没有目录字段的会话无法做此校验。若两个进程恢复同一版本后分别修改，后保存者会自动分支，避免覆盖另一份修改。
+会话以明文 JSON 原子替换到 `~/.claw-java/sessions/`，可能包含提示词、源代码和工具输出。`--no-save` 可禁用保存。新会话会记录工作目录，恢复时需要相同的目录与服务商。旧版没有目录字段的会话无法做此校验。若两个进程恢复同一版本后分别修改，后保存者会自动分支，避免覆盖另一份修改。此时会显示新会话 ID，保留本进程的用量统计和撤销记录，清除临时授权。
 
 运行元数据写入 `~/.claw-java/runs/<runId>.jsonl`，不记录原始消息、请求头或工具参数。`--no-trace` 可禁用。回放只读取事件，不会重新执行模型请求或工具。
 
@@ -150,11 +150,25 @@ mvn clean verify
 ./claw eval evals/cases --json
 python3 scripts/smoke.py
 python3 scripts/terminal_smoke.py
+python3 scripts/terminal_recovery.py
 python3 scripts/soak.py 1000
 python3 scripts/terminal_soak.py --seconds 60
 ```
 
 脚本需要 Python 3.10+，其中 HTTP 和终端测试使用本机回环网络，终端测试还需 tmux。所有默认测试使用本地替身，不会消耗模型额度。显式加 `-Dclaw.live=true` 才会运行需要真实凭据的集成测试。
+
+### 终端稳定性测试
+
+在 Linux 或 macOS 上从源码构建后，选择按轮数或按时间运行。每轮检查终端回复和磁盘快照，轮流执行文件查找、MCP 调用、拒绝写入和普通问答。每 20 轮恢复会话，每 50 轮执行压缩。日志逐轮落盘，Linux 还会记录进程的常驻内存和文件描述符数量。
+
+```bash
+python3 scripts/terminal_soak.py --turns 730 --interval 0.1 --report target/fast.jsonl
+python3 scripts/terminal_soak.py --seconds 25500 --interval 35 --report nightly.jsonl
+```
+
+如果第二条命令中断，在原命令末尾加 `--resume` 重新启动。使用同一个 JAR、间隔和目标，保留原报告。脚本只会续写未完成的报告。重启后会启动全新的终端并增加 `segment`，不计停机时间。末行 `complete` 为 `true` 表示达到目标且客户端正常退出。只有 `segment` 为 1 才表示在同一进程内完成。快速轮次测试和按时间测试各自记录结果。
+
+### 模块
 
 | 模块 | 阅读入口 |
 |---|---|
