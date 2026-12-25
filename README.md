@@ -72,6 +72,14 @@ cat task.md | ./claw -p --allow edit --max-rounds 8 --json
 - 文件工具限制在工作目录，拒绝符号链接和 `.git`、`.claw-java`、`.ssh`、`.aws`、`.env` 等路径。搜索默认跳过隐藏项。文件工具对读写文本设有 8 MiB 限制。网络抓取限制响应大小并检查目标地址。
 - **工作目录不等于操作系统沙箱。** Bash 和用户配置的 MCP 程序可访问工作区外的资源。仓库内其他敏感文件仍可能被读取并发给模型。处理不可信项目时请使用隔离账户或容器。
 
+### 带截图提问
+
+```bash
+./claw --provider openai --image ui.png -p "检查截图里的布局问题" --no-save
+```
+
+`--image` 在批处理模式下接受工作区内一张不超过 3 MiB 的 PNG、JPEG、GIF 或 WebP。请选择支持图片的 OpenAI 或 Anthropic 模型。图片会发送给所选服务商，也会随会话保存在本地。若不希望保留图片，请使用 `--no-save`。
+
 ## 交互命令速查
 
 | 命令 | 用途 |
@@ -86,6 +94,7 @@ cat task.md | ./claw -p --allow edit --max-rounds 8 --json
 | `/compact` | 请求模型总结较旧的历史，保留首条请求和最近一轮完整对话 |
 | `/resume [ID 或 last]`、`/clear` | 列出会话、按唯一前缀恢复、另开会话 |
 | `/runs`、`/debug [ID 或 last]` | 查看近期运行、复查一次运行的事件 |
+| `/fork` | 复制当前对话到新的会话 ID，保留原会话 |
 | `/exit`、`/quit` | 退出。输入行末加反斜杠可续行。运行中按 Ctrl-C 取消 |
 
 `/undo` 只跟踪本次打开会话以来 `edit` 与 `write_file` 完成的改动，最多 30 次且合计最多约 800 万字符。撤销新建文件时会删除该文件，保留创建的目录。文件已变化、有外部改动冲突或超出记录上限时，需自行核对。无法撤销 Bash、MCP、网络操作或恢复上次进程里的撤销栈。
@@ -102,12 +111,13 @@ cat task.md | ./claw -p --allow edit --max-rounds 8 --json
 ```bash
 ./claw sessions --json
 ./claw --resume last -p "继续完成剩余任务" --json
+./claw --resume last --fork -p "尝试另一种思路"
 ./claw runs
 ./claw replay last --dry-run
 ./claw replay last --from-step 3 --markdown > report.md
 ```
 
-会话以明文 JSON 原子替换到 `~/.claw-java/sessions/`，可能包含提示词、源代码和工具输出。`--no-save` 可禁用保存。新会话会记录工作目录，恢复时需要相同的目录与服务商。旧版没有目录字段的会话无法做此校验。
+会话以明文 JSON 原子替换到 `~/.claw-java/sessions/`，可能包含提示词、源代码和工具输出。`--no-save` 可禁用保存。新会话会记录工作目录，恢复时需要相同的目录与服务商。旧版没有目录字段的会话无法做此校验。若两个进程恢复同一版本后分别修改，后保存者会自动分支，避免覆盖另一份修改。
 
 运行元数据写入 `~/.claw-java/runs/<runId>.jsonl`，不记录原始消息、请求头或工具参数。`--no-trace` 可禁用。回放只读取事件，不会重新执行模型请求或工具。
 
@@ -140,9 +150,11 @@ mvn clean verify
 ./claw eval evals/cases --json
 python3 scripts/smoke.py
 python3 scripts/terminal_smoke.py
+python3 scripts/soak.py 1000
+python3 scripts/terminal_soak.py --seconds 60
 ```
 
-后两个脚本需要 Python 3.10+ 和本机回环网络，终端测试还需 tmux。所有默认测试使用本地替身，不会消耗模型额度。显式加 `-Dclaw.live=true` 才会运行需要真实凭据的集成测试。
+脚本需要 Python 3.10+，其中 HTTP 和终端测试使用本机回环网络，终端测试还需 tmux。所有默认测试使用本地替身，不会消耗模型额度。显式加 `-Dclaw.live=true` 才会运行需要真实凭据的集成测试。
 
 | 模块 | 阅读入口 |
 |---|---|

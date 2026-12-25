@@ -11,7 +11,7 @@ target = root / "target" / f"{name}.zip"
 target.parent.mkdir(exist_ok=True)
 with ZipFile(target, "w", compression=ZIP_DEFLATED) as bundle:
     bundle.write(jar, f"{name}/{jar.name}")
-    for entry in ("claw", "claw.cmd", "README.md", "STATUS.md", "scripts/echo_mcp.py"):
+    for entry in ("claw", "claw.cmd", "README.md", "STATUS.md", "PLAN.md", "scripts/echo_mcp.py"):
         bundle.write(root / entry, f"{name}/{entry}")
     for case in sorted((root / "evals/cases").glob("*.json")):
         bundle.write(case, f"{name}/evals/cases/{case.name}")
