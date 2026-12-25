@@ -67,15 +67,18 @@ final class SessionStore {
             if (!UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException("Invalid session ID");
             Path existing = DIRECTORY.resolve(id + ".json");
             if (Files.isSymbolicLink(existing)) throw new IOException("Session cannot be a symbolic link");
-            if (Files.exists(existing) && !Objects.equals(context.revision(),metadata(existing).path("revision").asText(null))) {
-                context.fork();
-                id = context.engine().getSessionId();
-                org.slf4j.LoggerFactory.getLogger(SessionStore.class)
-                        .warn("Session changed elsewhere. Saving this branch as {}",id);
-            }
+            boolean conflict = Files.exists(existing)
+                    && !Objects.equals(context.revision(),metadata(existing).path("revision").asText(null));
+            if (conflict) id = UUID.randomUUID().toString();
             String revision = UUID.randomUUID().toString();
             write(id,context.model(),context.config().provider(),context.config().workingDirectory(),revision,
                     context.engine().getConversation());
+            if (conflict) {
+                // Keep local usage and undo history. Only switch IDs after a successful write.
+                context.engine().resume(id, context.engine().getConversation());
+                org.slf4j.LoggerFactory.getLogger(SessionStore.class)
+                        .warn("Session changed elsewhere. Saved this branch as {}",id);
+            }
             context.setRevision(revision);
         }
     }

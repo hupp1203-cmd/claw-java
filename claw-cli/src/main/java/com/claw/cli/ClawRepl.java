@@ -251,7 +251,10 @@ public class ClawRepl {
     private void persist() {
         if (!save) return;
         try {
+            String before = context.engine().getSessionId();
             SessionStore.save(context);
+            if (!before.equals(context.engine().getSessionId()))
+                print("Session changed elsewhere. Saved a new branch " + context.engine().getSessionId());
         } catch (IOException e) {
             print("Session save failed: " + e.getMessage());
         }

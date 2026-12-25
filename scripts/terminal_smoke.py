@@ -1,4 +1,5 @@
 """Exercise JLine, SSE interruption, tool permissions and snapshots through an isolated tmux server."""
+import json
 from pathlib import Path
 from shlex import join
 from tempfile import TemporaryDirectory
@@ -35,10 +36,11 @@ def check(server, temporary):
             time.sleep(0.1)
         raise AssertionError(f"Missing {text!r} on screen:\n{screen}")
 
-    command = join(["env", "OPENAI_API_KEY=fake-only",
+    client = ["env", "OPENAI_API_KEY=fake-only",
                     f"OPENAI_API_ENDPOINT=http://127.0.0.1:{server.server_port}/openai",
                     "java", "-Duser.home=" + str(temporary / "home"), "-jar", str(jar),
-                    "--provider", "openai", "--model", "test-model", "-d", str(work)])
+                    "--provider", "openai", "--model", "test-model", "-d", str(work)]
+    command = join(client)
     try:
         tmux("new-session", "-d", "-s", "test", "-x", "128", "-y", "48", command)
         wait("test-model>")
@@ -54,8 +56,19 @@ def check(server, temporary):
         wait("Permission denied: find")
         send("write")
         wait("Tool request: write_file")
+        # Save from a second client while the first one waits for permission.
+        other = subprocess.run([*client, "--resume", "last", "--json", "-p", "ping"],
+                               check=True, capture_output=True, text=True, timeout=15)
+        original_id = json.loads(other.stdout)["sessionId"]
         send("y")
         wait("File written successfully")
+        wait("Saved a new branch ")
+        sessions = temporary / "home/.claw-java/sessions"
+        assert len(list(sessions.glob("*.json"))) == 2
+        original = json.loads((sessions / (original_id + ".json")).read_text())
+        assert original["messages"][-2]["content"] == "ping"
+        send("/usage")
+        wait("Usage reported for 4/4 responses")
         assert (work / "test.txt").read_text() == "test"
         send("/diff")
         wait("+ test")
@@ -91,7 +104,7 @@ def check(server, temporary):
             if not tmux("list-sessions", check=False):
                 break
             time.sleep(0.1)
-        print("PASS: tmux, Ctrl-C, deny, allow, diff, undo, tasks, model switch, pin, clear and resume")
+        print("PASS: tmux, Ctrl-C, deny, allow, conflict, usage, diff, undo, tasks, model switch, pin, clear and resume")
     finally:
         tmux("kill-server", check=False)
 

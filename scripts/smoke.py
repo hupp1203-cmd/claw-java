@@ -1,4 +1,5 @@
 """Black-box CLI checks using a loopback-only fake model. Requires Python 3.10+ and mvn package."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -30,8 +31,12 @@ class Model(BaseHTTPRequestHandler):
         last = data["messages"][-1]
         prompt = last["content"]
         self.server.requests.append(data)
-        if prompt in ("parallel A","parallel B"):
+        if prompt in ("parallel A", "parallel B", "child scan", "child write"):
             self.server.barrier.wait(timeout=15)
+        if isinstance(prompt, list) and prompt[0].get("type") == "text":
+            if self.path == "/anthropic":
+                return self.respond({"content": [{"type": "text", "text": "image received"}]})
+            return self.respond({"choices": [{"message": {"content": "image received"}, "finish_reason": "stop"}]})
         if prompt == "auth":
             return self.respond({"error": "do-not-leak-this-response"}, 401)
         if prompt == "retry" and not self.server.retried:
@@ -58,19 +63,23 @@ class Model(BaseHTTPRequestHandler):
         finish = "stop"
         if last["role"] == "tool":
             message = {"content": "got " + prompt}
-        elif prompt in ("scan", "bash", "write", "mcp"):
+        elif prompt in ("scan", "bash", "write", "mcp", "dispatch", "child scan", "child write"):
             name, args = {
+                "dispatch": ("dispatch_agents", {"tasks": [{"name": "first", "task": "child scan"},
+                                                            {"name": "second", "task": "child write"}]}),
                 "mcp": ("mcp__local__echo", {"text": "hello"}),
                 "scan": ("find", {"glob": "*.java"}),
                 "bash": ("bash", {"command": "echo $$ > shell.pid; sleep 12; echo late > late.txt"}),
                 "write": ("write_file", {"path": "test.txt", "content": "test"}),
-            }[prompt]
+            }[prompt.removeprefix("child ")]
             message = {"content": "checking", "tool_calls": [{"index": 0, "id": "abc",
                        "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
             finish = "tool_calls"
         if data.get("stream"):
             chunk = {"choices": [{"delta": message, "finish_reason": finish}]}
-            return self.respond(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", stream=True)
+            usage = {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 15}}
+            return self.respond(f"data: {json.dumps(chunk)}\n\ndata: {json.dumps(usage)}\n\ndata: [DONE]\n\n",
+                                stream=True)
         self.respond({"choices": [{"message": message, "finish_reason": finish}],
                       "usage": {"prompt_tokens": 100, "completion_tokens": 15}})
 
@@ -112,9 +121,43 @@ def smoke(server):
         assert not failure["ok"] and "401" in failure["error"] and len(server.requests) == count + 1
         assert "Hello.java" in run("-p", "scan", provider="anthropic")["answer"]
         assert "denied" in run("-p", "write")["answer"] and not (work / "test.txt").exists()
+        # Children must make concurrent requests without inheriting the parent's write grant.
+        server.barrier = Barrier(2)
+        start = len(server.requests)
+        dispatched = run("-p", "dispatch", "--allow", "dispatch_agents,write_file")
+        answer = dispatched["answer"]
+        assert answer.index("[first]") < answer.index("Hello.java") < answer.index("[second]")
+        assert "Permission denied: write_file" in answer and not (work / "test.txt").exists()
+        assert dispatched["usage"]["tokens"]["inputTokens"] == 600
+        children = server.requests[start+1:-1]
+        assert len(children) == 4
+        for request in children:
+            assert {t["function"]["name"] for t in request["tools"]} == {"read_file", "find", "grep"}
+        child_runs = []
+        for trace in (home / ".claw-java/runs").glob("*.jsonl"):
+            rows = [json.loads(line) for line in trace.read_text().splitlines()]
+            if rows[0]["parentId"] == dispatched["runId"]:
+                assert rows[-1]["event"] == "RunFinished"
+                child_runs.append(rows[0]["runId"])
+        assert len(set(child_runs)) == 2
         run("-p", "write", "--allow", "write_file")
         assert {t["function"]["name"] for t in server.requests[-1]["tools"]} == {"read_file","find","grep","write_file"}
         assert (work / "test.txt").read_text() == "test"
+        pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+        (work / "one pixel.png").write_bytes(base64.b64decode(pixel))
+        for kind in ("openai", "anthropic"):
+            result = run("--image", "one pixel.png", "-p", "inspect", provider=kind)
+            assert result["answer"] == "image received"
+            parts = server.requests[-1]["messages"][-1]["content"]
+            assert parts[0] == {"type": "text", "text": "inspect"}
+            if kind == "openai":
+                assert parts[1]["image_url"]["url"] == "data:image/png;base64," + pixel
+            else:
+                assert parts[1]["source"] == {"type": "base64", "media_type": "image/png", "data": pixel}
+            assert pixel not in (home / ".claw-java/runs" / (result["runId"] + ".jsonl")).read_text()
+            if kind == "openai":
+                run("--resume", result["sessionId"], "-p", "ping")
+                assert server.requests[-1]["messages"][-3]["content"] == parts
         config = Path(tmp) / "mcp.json"
         config.write_text(json.dumps({"mcpServers": {"local": {
             "command": sys.executable, "args": [str(ROOT / "scripts/echo_mcp.py")]}}}))
@@ -134,7 +177,10 @@ def smoke(server):
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(run, "--resume", first["sessionId"], "-p", "parallel " + name)
                        for name in ("A","B")]
-            ids = [future.result()["sessionId"] for future in futures]
+            branches = [future.result() for future in futures]
+            ids = [branch["sessionId"] for branch in branches]
+            assert all(branch["usage"]["tokens"]["inputTokens"] == 100 for branch in branches), [
+                branch["usage"] for branch in branches]
         assert len(set(ids)) == 2 and first["sessionId"] in ids
         for name, sid in zip(("A","B"),ids):
             snapshot = json.loads((home / ".claw-java/sessions" / (sid+".json")).read_text())
@@ -143,7 +189,7 @@ def smoke(server):
         assert fork["sessionId"] not in ids
         events = (home / ".claw-java/runs" / (resumed["runId"] + ".jsonl")).read_text()
         assert "RetryScheduled" in events and "fake-only" not in events
-        print("PASS: stdin, JSON, space in workdir, tools, permissions, session, 429, 401, Anthropic, MCP, timeout, session conflict")
+        print("PASS: stdin, JSON, space in workdir, tools, permissions, session, 429, 401, Anthropic, images, sub-agents, MCP, timeout, session conflict, usage")
 
 
 if __name__ == "__main__":
